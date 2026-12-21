@@ -15,6 +15,7 @@ use crate::history::{History, Recent};
 use crate::saved::{self, SearchFile, TabFile, TabState, WorkspaceFile};
 use crate::settings::{self, Settings};
 use crate::tab::{DetailTab, SearchTab, Snapshot};
+use crate::ui_output::{self, CopyJob, CopyUi, ExportUi, Results};
 use crate::{format, theme, ui_criteria, ui_detail, ui_results};
 use egui::{Key, KeyboardShortcut, Modifiers, Ui};
 use std::time::Duration;
@@ -62,6 +63,9 @@ pub struct WedjatApp {
     pub fav_ui: FavouritesUi,
     pub assistant: Assistant,
     pub regex: RegexBuilder,
+    export_ui: ExportUi,
+    copy_ui: CopyUi,
+    copy_job: Option<CopyJob>,
 }
 
 const NEW_TAB: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::T);
@@ -133,7 +137,34 @@ impl WedjatApp {
             fav_ui: FavouritesUi::default(),
             assistant: Assistant::default(),
             regex: RegexBuilder::default(),
+            export_ui: ExportUi::default(),
+            copy_ui: CopyUi::default(),
+            copy_job: None,
         }
+    }
+
+    /// The active tab's results, in display order, for exporting and copying.
+    fn results(&self) -> Results<'_> {
+        let tab = &self.tabs[self.active];
+        Results {
+            all: tab.view.iter().map(|&i| &tab.results[i]).collect(),
+            selected: tab.selected(),
+            messages: &tab.messages,
+            stats: tab.current_stats().unwrap_or_default(),
+            containers: tab.containers.clone(),
+        }
+    }
+
+    pub fn print(&mut self) {
+        let report = if self.tabs[self.active].form.text.trim().is_empty() {
+            wedjat_report::Report::Files
+        } else {
+            wedjat_report::Report::Lines
+        };
+        let r = ui_output::print(&self.results(), report);
+        self.report(r, |p| {
+            format!("Opened the print view in your browser ({})", p.display())
+        });
     }
 
     pub fn tab(&mut self) -> &mut SearchTab {
@@ -454,6 +485,30 @@ impl WedjatApp {
                     self.save_workspace();
                 }
                 ui.separator();
+                let has_results = !self.tabs[self.active].results.is_empty();
+                if ui
+                    .add_enabled(has_results, egui::Button::new("Export results…"))
+                    .clicked()
+                {
+                    self.export_ui.open = true;
+                }
+                if ui
+                    .add_enabled(
+                        has_results && self.copy_job.is_none(),
+                        egui::Button::new("Copy found files…"),
+                    )
+                    .clicked()
+                {
+                    self.copy_ui.open = true;
+                }
+                if ui
+                    .add_enabled(has_results, egui::Button::new("Print…"))
+                    .on_hover_text("Opens a printable report in your browser, with print preview")
+                    .clicked()
+                {
+                    self.print();
+                }
+                ui.separator();
                 if ui.button("Clear history").clicked() {
                     self.history.clear();
                 }
@@ -658,6 +713,20 @@ impl WedjatApp {
                 ui.separator();
                 ui.label(format!("{} of {} shown", tab.view.len(), tab.results.len()));
             }
+            if let Some(job) = &self.copy_job {
+                ui.separator();
+                ui.spinner();
+                ui.label(format!(
+                    "Copying {} of {}",
+                    job.done
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                        .min(job.total),
+                    job.total
+                ));
+                if ui.small_button("Stop").clicked() {
+                    job.cancel();
+                }
+            }
             if let Some(n) = &self.notice {
                 ui.separator();
                 ui.label(n);
@@ -666,6 +735,20 @@ impl WedjatApp {
     }
 
     fn windows(&mut self, ctx: &egui::Context) {
+        if self.export_ui.open || self.copy_ui.open {
+            let mut export_ui = std::mem::take(&mut self.export_ui);
+            let mut copy_ui = std::mem::take(&mut self.copy_ui);
+            let job = {
+                let results = self.results();
+                ui_output::export_window(ctx, &mut export_ui, &results);
+                ui_output::copy_window(ctx, &mut copy_ui, &results)
+            };
+            self.export_ui = export_ui;
+            self.copy_ui = copy_ui;
+            if let Some(job) = job {
+                self.copy_job = Some(job);
+            }
+        }
         if self.show_settings {
             let mut open = true;
             if settings::window(ctx, &mut open, &mut self.settings) {
@@ -775,6 +858,13 @@ impl WedjatApp {
 impl eframe::App for WedjatApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let mut running = false;
+        if let Some(job) = &mut self.copy_job {
+            running = true;
+            if let Some(summary) = job.poll() {
+                self.notice = Some(ui_output::describe(&summary));
+                self.copy_job = None;
+            }
+        }
         for tab in &mut self.tabs {
             tab.syntax_colouring = self.settings.syntax_colouring;
             tab.poll();

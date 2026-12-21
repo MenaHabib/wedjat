@@ -12,6 +12,11 @@ readme.workspace = true
 [dependencies]
 wedjat-core.workspace = true
 jiff.workspace = true
+xrust.workspace = true
+zip = { workspace = true, features = ["deflate"] }
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

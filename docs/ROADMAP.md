@@ -59,7 +59,8 @@ apps/
   Still open: dragging items out of archives, PST attachments, mail-client profile discovery.
 - [x] **M5 Productivity:** favourites, back/forward through searches, refining within results, saved tabs,
   assistants, term colours, syntax colouring, themes. Still open: a new search from text selected with the mouse.
-- [ ] **M6 Output:** export formats and encodings, XSLT, the reports, printing and preview, copying found files.
+- [x] **M6 Output:** export formats and encodings, XSLT, the reports, printing and preview, copying found files.
+  Still open: keeping Windows hidden/system/archive attributes on copies.
 - [ ] **M7 Indexing:** indexes and groups, scheduler and monitor, shared indexes, index management window, index search
   interface, `wedjat-idx`.
 - [ ] **M8 OCR:** Tesseract component, languages, OCR cache, skipping PDFs that already have text.

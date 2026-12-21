@@ -15,7 +15,8 @@ use wedjat_core::{
     AttributeFilter, DateSpec, ExprType, FuzzySensitivity, HashAlgorithm, LocationSyntax, OrderBy,
     Preset, RegexSyntax, SearchCriteria, SearchMethod, SearchOptions, Tri,
 };
-use wedjat_report::{ExportOptions, Format, Layout, OutputEncoding, Report};
+use wedjat_report::copy::{CopyOptions, Destination, Duplicates, Structure};
+use wedjat_report::{ExportOptions, Field, Format, Layout, OutputEncoding, Report};
 
 /// Everything the command line asked for.
 #[derive(Debug)]
@@ -27,6 +28,11 @@ pub struct Cli {
     pub append: bool,
     pub quiet: bool,
     pub stats: bool,
+    /// Custom format: an XSLT stylesheet applied to the XML export.
+    pub xslt: Option<PathBuf>,
+    /// Copy the found files here when the search ends.
+    pub copy_to: Option<Destination>,
+    pub copy: CopyOptions,
 }
 
 /// What to do.
@@ -36,6 +42,8 @@ pub enum Action {
     Help,
     Version,
     ListFormats,
+    ListXslt,
+    XsltSample(String),
 }
 
 pub const HELP: &str = "\
@@ -114,10 +122,26 @@ Output
       --max-lines <N>          Matching lines shown per file
       --max-line-chars <N>     Shorten long lines around the match (0 = never; default 5000)
   -f, --format <F>             text (default), csv, tsv, tsv-table, xml, html
-      --report <R>             files, lines, errors
+      --report <R>             files, lines, terms, terms-by-file, errors
+      --columns <LIST>         File columns for csv/tsv/xml/html, e.g. path,size,hits
+                               (name, folder, path, size, modified, created, accessed,
+                               hits, matched-lines, type, encoding, container)
+      --no-header              Leave out column headers
+      --xslt <FILE>            Write the XML export transformed by an XSLT stylesheet
+      --list-xslt              Print the names of the example stylesheets and exit
+      --xslt-sample <NAME>     Print an example stylesheet and exit
       --layout <L>             grouped (default) or rows (text format)
       --encoding <E>           utf8 (default), utf8-bom, utf16le, utf16be, ascii
       --stats                  Print statistics to the error stream
+
+Copying found files
+      --copy-to <PATH>         Copy found files to a folder, or into a ZIP if PATH ends in .zip
+      --copy-structure <S>     flat (default), full (whole folder path) or common (below the
+                               deepest shared folder)
+      --copy-duplicates <D>    number (default), overwrite or skip
+      --copy-containers        Copy the archive or mail file of entries found inside them
+      --no-keep-times          Do not keep file times on copies
+      --keep-read-only         Keep the read-only flag on copies
   -q, --quiet                  Do not print warnings
   -h, --help                   Show this help
   -V, --version                Show the version
@@ -195,6 +219,9 @@ pub fn parse(args: &[String]) -> Result<Action, String> {
         append: false,
         quiet: false,
         stats: false,
+        xslt: None,
+        copy_to: None,
+        copy: CopyOptions::default(),
     };
     let mut locations: Vec<String> = Vec::new();
     let mut show_lines = false;
@@ -411,6 +438,8 @@ pub fn parse(args: &[String]) -> Result<Action, String> {
                 cli.export.report = match value()?.as_str() {
                     "files" => Report::Files,
                     "lines" => Report::Lines,
+                    "terms" => Report::Terms,
+                    "terms-by-file" => Report::TermsByFile,
                     "errors" => Report::Errors,
                     other => return Err(format!("unknown report '{other}'")),
                 };
@@ -432,6 +461,39 @@ pub fn parse(args: &[String]) -> Result<Action, String> {
                     other => return Err(format!("unknown encoding '{other}'")),
                 };
             }
+            "columns" => {
+                cli.export.columns = value()?
+                    .split(',')
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|s| {
+                        Field::from_id(s).ok_or_else(|| format!("unknown column '{}'", s.trim()))
+                    })
+                    .collect::<Result<_, _>>()?;
+            }
+            "no-header" => cli.export.header = false,
+            "xslt" => cli.xslt = Some(PathBuf::from(value()?)),
+            "list-xslt" => return Ok(Action::ListXslt),
+            "xslt-sample" => return Ok(Action::XsltSample(value()?)),
+            "copy-to" => cli.copy_to = Some(Destination::from_path(PathBuf::from(value()?))),
+            "copy-structure" => {
+                cli.copy.structure = match value()?.as_str() {
+                    "flat" => Structure::Flat,
+                    "full" => Structure::FullPath,
+                    "common" => Structure::FromCommonFolder,
+                    other => return Err(format!("unknown copy structure '{other}'")),
+                };
+            }
+            "copy-duplicates" => {
+                cli.copy.duplicates = match value()?.as_str() {
+                    "number" => Duplicates::Number,
+                    "overwrite" => Duplicates::Overwrite,
+                    "skip" => Duplicates::Skip,
+                    other => return Err(format!("unknown duplicate handling '{other}'")),
+                };
+            }
+            "copy-containers" => cli.copy.container_files = true,
+            "no-keep-times" => cli.copy.keep_times = false,
+            "keep-read-only" => cli.copy.keep_read_only = true,
             "stats" => cli.stats = true,
             "quiet" => cli.quiet = true,
             _ => return Err(format!("unknown option '{arg}' (see --help)")),
@@ -460,7 +522,12 @@ pub fn parse(args: &[String]) -> Result<Action, String> {
     if show_lines && !report_set {
         cli.export.report = Report::Lines;
     }
-    if cli.export.report != Report::Lines {
+    cli.copy.containers = cli.options.containers.clone();
+    let needs_lines = matches!(
+        cli.export.report,
+        Report::Lines | Report::Terms | Report::TermsByFile
+    );
+    if !needs_lines {
         // No lines are written, so do not spend time collecting them.
         cli.options.max_lines_per_file = cli.options.max_lines_per_file.min(1);
     }

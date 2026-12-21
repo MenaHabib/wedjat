@@ -131,14 +131,16 @@ Windows, macOS and Linux (or on the platforms noted).
 
 - [x] Save and load search criteria (optionally with settings)
 - [x] Save and load a search tab with its results and history, or all tabs at once
-- [ ] Export to the clipboard or a file: CSV, HTML, tab-separated (grouped or as a table), text, XML
-- [ ] Output encodings: ASCII, UTF-8 with or without BOM, UTF-16 LE/BE
-- [ ] Custom export formats through XSLT, with example templates
-- [ ] Copy found files to a folder or a ZIP: flat or with folder structure; overwrite, number or skip duplicates;
-      keep file attributes
-- [ ] Reports: file list, matching lines (grouped or tabular), term statistics overall and per file; selectable
-      columns and headers
-- [ ] Printing with preview
+- [x] Export to the clipboard or a file: CSV, HTML, tab-separated (grouped or as a table), text, XML
+- [x] Output encodings: ASCII, UTF-8 with or without BOM, UTF-16 LE/BE
+- [x] Custom export formats through XSLT, with example templates (pure-Rust processor; `xsl:include` and
+      `xsl:import` are not resolved)
+- [x] Copy found files to a folder or a ZIP: flat or with folder structure; overwrite, number or skip duplicates;
+      keep file times and the read-only flag; optionally copy the archive or mail file of entries found inside
+- [ ] Keep hidden, system and archive attributes on copies (Windows)
+- [x] Reports: found files, matching lines (grouped or tabular), term statistics overall and per file (counted from
+      the matched text); selectable columns and headers
+- [x] Printing with preview, through the system browser
 
 ## Indexing
 

@@ -14,6 +14,7 @@ use args::{Action, Cli};
 use std::fs::OpenOptions;
 use std::io::{self, BufWriter, Write};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 use wedjat_core::{SearchEvent, Stats};
 use wedjat_report::Exporter;
 
@@ -55,6 +56,27 @@ fn main() -> ExitCode {
             );
             ExitCode::SUCCESS
         }
+        Action::ListXslt => {
+            for (name, about, _) in wedjat_report::xslt::SAMPLES {
+                println!("{name:<20} {about}");
+            }
+            ExitCode::SUCCESS
+        }
+        Action::XsltSample(name) => {
+            match wedjat_report::xslt::SAMPLES
+                .iter()
+                .find(|(n, _, _)| *n == name)
+            {
+                Some((_, _, text)) => {
+                    print!("{text}");
+                    ExitCode::SUCCESS
+                }
+                None => {
+                    eprintln!("wedjat-cli: no example stylesheet named '{name}' (see --list-xslt)");
+                    ExitCode::from(2)
+                }
+            }
+        }
         Action::Search(cli) => match run(*cli) {
             Ok(stats) if stats.found_files > 0 => ExitCode::SUCCESS,
             Ok(_) => ExitCode::from(1),
@@ -80,24 +102,88 @@ fn run(cli: Cli) -> Result<Stats, String> {
         }
         None => Box::new(BufWriter::new(io::stdout().lock())),
     };
+    let stylesheet = match &cli.xslt {
+        Some(p) => Some(
+            std::fs::read_to_string(p).map_err(|e| format!("cannot read {}: {e}", p.display()))?,
+        ),
+        None => None,
+    };
+    let keep_hits = stylesheet.is_some() || cli.copy_to.is_some();
     let search = wedjat_core::start(cli.criteria, cli.options)?;
-    let mut exporter = Exporter::new(writer, cli.export);
+    let report = cli.export.report;
+    // With a stylesheet, results are collected and transformed at the end.
+    let (mut exporter, mut writer_for_xslt) = if stylesheet.is_none() {
+        (Some(Exporter::new(writer, cli.export.clone())), None)
+    } else {
+        (None, Some(writer))
+    };
     let io_err = |e: io::Error| format!("cannot write results: {e}");
-    exporter.begin().map_err(io_err)?;
+    if let Some(e) = exporter.as_mut() {
+        e.begin().map_err(io_err)?;
+    }
+    let mut hits = Vec::new();
+    let mut messages = Vec::new();
     for event in search.events().iter() {
         match event {
-            SearchEvent::Found(hit) => exporter.file(&hit).map_err(io_err)?,
+            SearchEvent::Found(hit) => {
+                if let Some(e) = exporter.as_mut() {
+                    e.file(&hit).map_err(io_err)?;
+                }
+                if keep_hits {
+                    hits.push(*hit);
+                }
+            }
             SearchEvent::Message(m) => {
-                exporter.message(&m).map_err(io_err)?;
-                if !cli.quiet && cli.export.report != wedjat_report::Report::Errors {
+                if let Some(e) = exporter.as_mut() {
+                    e.message(&m).map_err(io_err)?;
+                }
+                if !cli.quiet && report != wedjat_report::Report::Errors {
                     match &m.path {
                         Some(p) => eprintln!("wedjat-cli: {}: {}", p.display(), m.text),
                         None => eprintln!("wedjat-cli: {}", m.text),
                     }
                 }
+                if keep_hits {
+                    messages.push(m);
+                }
             }
             SearchEvent::Finished(stats) => {
-                exporter.finish(&stats).map_err(io_err)?;
+                if let Some(e) = exporter.as_mut() {
+                    e.finish(&stats).map_err(io_err)?;
+                }
+                if let (Some(sheet), Some(w)) = (&stylesheet, writer_for_xslt.take()) {
+                    wedjat_report::export_with_xslt(
+                        w,
+                        cli.export.clone(),
+                        sheet,
+                        &hits,
+                        &messages,
+                        &stats,
+                    )?;
+                }
+                if let Some(dest) = &cli.copy_to {
+                    let summary = wedjat_report::copy::copy_found(
+                        &hits,
+                        dest,
+                        &cli.copy,
+                        &AtomicBool::new(false),
+                        &AtomicUsize::new(0),
+                    );
+                    eprintln!(
+                        "wedjat-cli: copied {} file(s), skipped {}, {} failed{}",
+                        summary.copied,
+                        summary.skipped,
+                        summary.failed.len(),
+                        if summary.folders > 0 {
+                            format!(" ({} folder(s) not copied)", summary.folders)
+                        } else {
+                            String::new()
+                        }
+                    );
+                    for (path, e) in &summary.failed {
+                        eprintln!("wedjat-cli: {}: {e}", path.display());
+                    }
+                }
                 if cli.stats {
                     print_stats(&stats);
                 }
