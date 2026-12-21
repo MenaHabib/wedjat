@@ -396,7 +396,6 @@ pub struct CopyUi {
     selected_only: bool,
 }
 
-
 /// Describes a finished copy for the status bar.
 pub fn describe(s: &CopySummary) -> String {
     let mut text = format!("Copied {} file(s)", s.copied);
