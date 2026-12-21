@@ -15,6 +15,7 @@ use crate::history::{History, Recent};
 use crate::saved::{self, SearchFile, TabFile, TabState, WorkspaceFile};
 use crate::settings::{self, Settings};
 use crate::tab::{DetailTab, SearchTab, Snapshot};
+use crate::ui_index::{self, IndexService, ManagerUi, QuickAction, QuickUi};
 use crate::ui_output::{self, CopyJob, CopyUi, ExportUi, Results};
 use crate::{format, theme, ui_criteria, ui_detail, ui_results};
 use egui::{Key, KeyboardShortcut, Modifiers, Ui};
@@ -66,6 +67,9 @@ pub struct WedjatApp {
     export_ui: ExportUi,
     copy_ui: CopyUi,
     copy_job: Option<CopyJob>,
+    pub indexes: IndexService,
+    pub index_ui: ManagerUi,
+    pub quick_ui: QuickUi,
 }
 
 const NEW_TAB: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::T);
@@ -140,6 +144,9 @@ impl WedjatApp {
             export_ui: ExportUi::default(),
             copy_ui: CopyUi::default(),
             copy_job: None,
+            indexes: IndexService::load(),
+            index_ui: ManagerUi::default(),
+            quick_ui: QuickUi::default(),
         }
     }
 
@@ -196,8 +203,17 @@ impl WedjatApp {
     /// Starts the active tab's search and records its values in the history.
     pub fn start_search(&mut self) {
         self.remember_values();
-        self.tab().start();
         self.notice = None;
+        let index = self.tabs[self.active].form.index.clone();
+        if index.is_empty() {
+            self.tab().start();
+            return;
+        }
+        let built = self.tabs[self.active].form.build();
+        match built.and_then(|(c, o)| self.indexes.candidates(&index, &c, &o)) {
+            Ok(paths) => self.tab().start_indexed(paths, &index),
+            Err(e) => self.tab().error = Some(format!("index '{index}': {e}")),
+        }
     }
 
     fn remember_values(&mut self) {
@@ -592,6 +608,18 @@ impl WedjatApp {
                 }
             });
             ui.menu_button("Tools", |ui| {
+                if ui.button("Indexes…").clicked() {
+                    self.indexes.refresh_all();
+                    self.index_ui.open = true;
+                }
+                if ui
+                    .button("Index search…")
+                    .on_hover_text("Results as you type, from an index")
+                    .clicked()
+                {
+                    self.quick_ui.open = true;
+                }
+                ui.separator();
                 if ui.button("Search assistant…").clicked() {
                     let loc = self.tabs[self.active].form.locations.clone();
                     self.assistant.start(&loc);
@@ -713,6 +741,22 @@ impl WedjatApp {
                 ui.separator();
                 ui.label(format!("{} of {} shown", tab.view.len(), tab.results.len()));
             }
+            let updating: Vec<String> = self
+                .indexes
+                .registry
+                .indexes
+                .iter()
+                .filter(|e| self.indexes.is_running(&e.name))
+                .map(|e| e.name.clone())
+                .collect();
+            if !updating.is_empty() {
+                ui.separator();
+                ui.label(format!("Updating index: {}", updating.join(", ")));
+            }
+            if let Some(name) = &tab.via_index {
+                ui.separator();
+                ui.label(format!("⚡ via index {name}"));
+            }
             if let Some(job) = &self.copy_job {
                 ui.separator();
                 ui.spinner();
@@ -735,6 +779,38 @@ impl WedjatApp {
     }
 
     fn windows(&mut self, ctx: &egui::Context) {
+        ui_index::manager_window(ctx, &mut self.index_ui, &mut self.indexes);
+        if let Some(QuickAction::FullSearch { text, index }) =
+            ui_index::quick_window(ctx, &mut self.quick_ui, &self.indexes)
+        {
+            let base = self.tabs[self.active].form.clone();
+            let locations = self
+                .indexes
+                .registry
+                .resolve(&index)
+                .ok()
+                .map(|entries| {
+                    entries
+                        .iter()
+                        .filter_map(|e| self.indexes.info.get(&e.name).and_then(|i| i.def.as_ref()))
+                        .map(|d| d.locations.clone())
+                        .collect::<Vec<_>>()
+                        .join(";")
+                })
+                .filter(|l| !l.is_empty())
+                .unwrap_or(base.locations.clone());
+            let form = CriteriaForm {
+                text,
+                text_type: wedjat_core::ExprType::Boolean,
+                name: String::new(),
+                locations,
+                index,
+                ..base
+            };
+            self.tabs.push(SearchTab::new(form));
+            self.active = self.tabs.len() - 1;
+            self.start_search();
+        }
         if self.export_ui.open || self.copy_ui.open {
             let mut export_ui = std::mem::take(&mut self.export_ui);
             let mut copy_ui = std::mem::take(&mut self.copy_ui);
@@ -858,6 +934,19 @@ impl WedjatApp {
 impl eframe::App for WedjatApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let mut running = false;
+        if self.indexes.poll() {
+            running = true;
+        }
+        if self
+            .indexes
+            .info
+            .values()
+            .filter_map(|i| i.def.as_ref())
+            .any(|d| d.watch || d.schedule_minutes > 0)
+        {
+            // Schedules and watchers are checked even when nothing else happens.
+            ctx.request_repaint_after(Duration::from_secs(1));
+        }
         if let Some(job) = &mut self.copy_job {
             running = true;
             if let Some(summary) = job.poll() {

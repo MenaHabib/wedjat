@@ -144,13 +144,18 @@ Windows, macOS and Linux (or on the platforms noted).
 
 ## Indexing
 
-- [ ] Several named indexes (locations, file types, email and attachments, case-sensitive option, names of
-      non-text files)
-- [ ] Groups of indexes
-- [ ] Scheduled updates and live monitoring
-- [ ] Indexes shared over the network
-- [ ] Index management window (list, last update, statistics)
-- [ ] Index console tool: create, update, rebuild, list, add existing, remove, delete
+- [x] Several named indexes (locations, file types, archives, email and attachments, names-only indexes; files that
+      cannot be read as text are indexed by name). Case-sensitive searches work with any index: the index finds
+      candidates and the exact match, case included, is checked on the files
+- [x] Searches with an index give the same results as without it (candidates are checked by the search engine)
+- [x] Groups of indexes
+- [x] Incremental updates: only new and changed files are read; unchanged archives are not reopened
+- [x] Scheduled updates and live monitoring while Wedjat is open; `wedjat-idx update` for the system's task scheduler
+- [x] Indexes shared over the network: references are searched read-only, with path mapping; one computer updates
+      (not yet tried on a real network share)
+- [x] Indexes window (list, last update, statistics, update, rebuild, edit, delete)
+- [x] Search as you type from an index, ranked by relevance
+- [x] Index console tool: create, update, rebuild, list, add existing, remove, delete, search, watch
 
 ## Integration and administration
 

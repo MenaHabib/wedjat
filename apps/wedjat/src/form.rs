@@ -53,6 +53,8 @@ pub struct CriteriaForm {
     pub threads: usize,
     pub documents: DocumentOptions,
     pub containers: ContainerOptions,
+    /// Index or index group used to find candidate files (empty = none).
+    pub index: String,
 }
 
 impl Default for CriteriaForm {
@@ -95,6 +97,7 @@ impl Default for CriteriaForm {
             threads: 0,
             documents: DocumentOptions::default(),
             containers: ContainerOptions::default(),
+            index: String::new(),
         }
     }
 }

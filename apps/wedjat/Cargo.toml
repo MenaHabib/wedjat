@@ -17,6 +17,7 @@ path = "src/main.rs"
 [dependencies]
 wedjat-core.workspace = true
 wedjat-report.workspace = true
+wedjat-index.workspace = true
 wedjat-expr.workspace = true
 wedjat-match.workspace = true
 eframe.workspace = true

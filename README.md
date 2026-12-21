@@ -5,7 +5,8 @@ It is named after the wedjat, the ancient Egyptian Eye of Horus, whose name mean
 
 > **Status: pre-alpha.** The search engine, the command-line tool, the desktop app and document reading (Office,
 > OpenDocument, PDF, RTF, EPUB, MOBI, OneNote, image metadata), archives and email, favourites, saved searches and
-> workspaces, exports, reports, printing and copying found files work. Indexing and the remaining features are on the way. See [docs/ROADMAP.md](docs/ROADMAP.md).
+> workspaces, exports, reports, printing, copying found files and indexing work. The remaining features are on the
+> way. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Goals
 
@@ -40,6 +41,26 @@ wedjat-cli ~/projects skip:target -n "*.rs" -t "unsafe AND NOT test" -C 1
 ```
 
 Run `wedjat-cli --help` for every option.
+
+## Indexes
+
+An index makes repeat searches of the same folders faster. Searches that use an index give the same results as
+searches without one: the index only picks the files worth reading.
+
+```bash
+wedjat-idx create docs ~/Documents
+```
+
+```bash
+wedjat-cli --index docs -t "invoice AND paid"
+```
+
+```bash
+wedjat-idx update docs
+```
+
+In the desktop app, use Tools → Indexes… to create and manage indexes, and Tools → Index search… for results as you
+type. Run `wedjat-idx --help` for every command.
 
 ## Building from source
 

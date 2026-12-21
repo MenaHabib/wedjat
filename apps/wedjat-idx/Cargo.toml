@@ -1,0 +1,23 @@
+[package]
+name = "wedjat-idx"
+description = "Command-line tool to create, update and search Wedjat indexes."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[[bin]]
+name = "wedjat-idx"
+path = "src/main.rs"
+
+[dependencies]
+wedjat-core.workspace = true
+wedjat-index.workspace = true
+wedjat-expr.workspace = true
+wedjat-report.workspace = true
+
+[lints]
+workspace = true

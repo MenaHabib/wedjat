@@ -109,7 +109,18 @@ fn run(cli: Cli) -> Result<Stats, String> {
         None => None,
     };
     let keep_hits = stylesheet.is_some() || cli.copy_to.is_some();
-    let search = wedjat_core::start(cli.criteria, cli.options)?;
+    let mut options = cli.options;
+    if let Some(name) = &cli.index {
+        let registry = wedjat_index::Registry::load(&wedjat_index::Registry::default_path())?;
+        let entries = registry.resolve(name)?;
+        let (candidates, problems) =
+            wedjat_index::query::candidates_from(&entries, &cli.criteria, &options);
+        if !problems.is_empty() {
+            return Err(problems.join("; "));
+        }
+        options.restrict_to = Some(candidates);
+    }
+    let search = wedjat_core::start(cli.criteria, options)?;
     let report = cli.export.report;
     // With a stylesheet, results are collected and transformed at the end.
     let (mut exporter, mut writer_for_xslt) = if stylesheet.is_none() {

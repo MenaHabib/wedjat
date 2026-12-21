@@ -61,8 +61,8 @@ apps/
   assistants, term colours, syntax colouring, themes. Still open: a new search from text selected with the mouse.
 - [x] **M6 Output:** export formats and encodings, XSLT, the reports, printing and preview, copying found files.
   Still open: keeping Windows hidden/system/archive attributes on copies.
-- [ ] **M7 Indexing:** indexes and groups, scheduler and monitor, shared indexes, index management window, index search
-  interface, `wedjat-idx`.
+- [x] **M7 Indexing:** indexes and groups, scheduler and monitor, shared indexes, an indexes window, index search
+  interface, `wedjat-idx`. Still open: trying shared indexes on a real network share.
 - [ ] **M8 OCR:** Tesseract component, languages, OCR cache, skipping PDFs that already have text.
 - [ ] **M9 Integration:** shell integration on each OS, alerts, external editors, Lua hooks, policies, single instance,
   portable mode, C ABI + C# wrapper, converter plug-ins, Windows portable-device (MTP) search.

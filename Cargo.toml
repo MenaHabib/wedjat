@@ -9,9 +9,11 @@ members = [
     "crates/wedjat-container",
     "crates/wedjat-core",
     "crates/wedjat-report",
+    "crates/wedjat-index",
     "apps/wedjat-cli",
     "apps/wedjat",
     "apps/wedjat-reader",
+    "apps/wedjat-idx",
 ]
 
 [workspace.package]
@@ -32,6 +34,7 @@ wedjat-cache = { path = "crates/wedjat-cache", version = "0.1.0" }
 wedjat-container = { path = "crates/wedjat-container", version = "0.1.0" }
 wedjat-core = { path = "crates/wedjat-core", version = "0.1.0" }
 wedjat-report = { path = "crates/wedjat-report", version = "0.1.0" }
+wedjat-index = { path = "crates/wedjat-index", version = "0.1.0" }
 regex = "1.13"
 fancy-regex = "0.21"
 ignore = "0.4.35"
@@ -45,6 +48,10 @@ dirs = "7"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 xrust = "2.5"
+tantivy = "0.27"
+notify = "9"
+memchr = "2"
+notify-debouncer-full = "0.8"
 rfd = "0.18"
 tempfile = "3.27"
 assert_cmd = "2.2"

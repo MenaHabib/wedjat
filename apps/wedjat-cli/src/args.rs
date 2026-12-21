@@ -33,6 +33,8 @@ pub struct Cli {
     /// Copy the found files here when the search ends.
     pub copy_to: Option<Destination>,
     pub copy: CopyOptions,
+    /// Use this index or index group (see wedjat-idx) to find candidate files.
+    pub index: Option<String>,
 }
 
 /// What to do.
@@ -111,6 +113,8 @@ How to match
       --attachment-prefix      Name attachments as: subject - file
       --body-items             Add each message body as a separate .txt item
       --keep-html              Search HTML message bodies with their markup
+      --index <NAME>           Use an index or index group (see wedjat-idx) to find candidate
+                               files; results are the same as without it, only faster
       --threads <N>            Worker threads (default: one per CPU core)
       --method <M>             pipelined (default), inline, sorted[:name|size|modified|depth]
 
@@ -222,6 +226,7 @@ pub fn parse(args: &[String]) -> Result<Action, String> {
         xslt: None,
         copy_to: None,
         copy: CopyOptions::default(),
+        index: None,
     };
     let mut locations: Vec<String> = Vec::new();
     let mut show_lines = false;
@@ -494,6 +499,7 @@ pub fn parse(args: &[String]) -> Result<Action, String> {
             "copy-containers" => cli.copy.container_files = true,
             "no-keep-times" => cli.copy.keep_times = false,
             "keep-read-only" => cli.copy.keep_read_only = true,
+            "index" => cli.index = Some(value()?),
             "stats" => cli.stats = true,
             "quiet" => cli.quiet = true,
             _ => return Err(format!("unknown option '{arg}' (see --help)")),

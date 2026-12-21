@@ -48,6 +48,8 @@ pub struct SearchTab {
     pub forward: Vec<Snapshot>,
     /// Whether the current results come from searching within earlier results.
     pub refined: bool,
+    /// The index that supplied the candidates of the current search, if any.
+    pub via_index: Option<String>,
     /// Term index (for term colours) of each span of each matching line, by (result, line).
     pub term_cache: HashMap<(usize, u64), Vec<u8>>,
     /// Colour source code in the viewer (from the settings).
@@ -92,6 +94,7 @@ impl SearchTab {
             back: Vec::new(),
             forward: Vec::new(),
             refined: false,
+            via_index: None,
             term_cache: HashMap::new(),
             syntax_colouring: true,
             search: None,
@@ -129,6 +132,13 @@ impl SearchTab {
     }
 
     /// Searches again within the given earlier results (all of them or the selected ones).
+    /// Searches the candidates an index found (the results are those of a normal search).
+    pub fn start_indexed(&mut self, paths: Vec<PathBuf>, index: &str) {
+        self.start_with(Some(paths));
+        self.refined = false;
+        self.via_index = Some(index.to_string());
+    }
+
     pub fn start_within(&mut self, paths: Vec<PathBuf>) {
         if paths.is_empty() {
             self.error = Some("there are no results to search within".into());
@@ -160,6 +170,7 @@ impl SearchTab {
         self.stats = None;
         self.reset_view();
         self.refined = restrict.is_some();
+        self.via_index = None;
         self.apply_form_state(&criteria, &options);
         options.restrict_to = restrict;
         match wedjat_core::start(criteria, options) {

@@ -91,6 +91,22 @@ fn walk_root(
         return;
     }
     let parts = root.parts.len();
+    // A location that is a single file is reported directly: starting a walker (with its
+    // threads) for each of thousands of listed files would cost far more than the search.
+    if parts == 0
+        && let Ok(metadata) = std::fs::metadata(&root.base)
+        && metadata.is_file()
+    {
+        if shared.only_under.is_empty() || passes_include(shared, &root.base, &root.base, false) {
+            visit(WalkEvent::Entry(Entry {
+                path: root.base.clone(),
+                depth: 0,
+                is_dir: false,
+                metadata: Some(metadata),
+            }));
+        }
+        return;
+    }
     let mut builder = WalkBuilder::new(&root.base);
     builder
         .standard_filters(false)

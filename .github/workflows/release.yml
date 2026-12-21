@@ -57,7 +57,7 @@ jobs:
           mkdir -p "dist/$name"
           ext=""
           if [[ "${{ matrix.target }}" == *windows* ]]; then ext=".exe"; fi
-          for bin in wedjat wedjat-cli wedjat-reader; do
+          for bin in wedjat wedjat-cli wedjat-reader wedjat-idx; do
             cp "target/${{ matrix.target }}/release/${bin}${ext}" "dist/$name/"
           done
           cp LICENSE README.md TRADEMARKS.md "dist/$name/"

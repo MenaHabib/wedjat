@@ -106,6 +106,141 @@ pub fn extract_virtual_temp(
     save_virtual(source, containers, &folder)
 }
 
+/// An entry of a container with its text, for indexing.
+#[derive(Debug, Clone)]
+pub struct EntryText {
+    pub source: VirtualSource,
+    /// Display path: the container path followed by the entry's path inside it.
+    pub path: PathBuf,
+    pub name: String,
+    pub size: u64,
+    pub modified: Option<std::time::SystemTime>,
+    pub is_dir: bool,
+    /// The entry's text (`None` for folders, binary data and entries over the size limit).
+    pub text: Option<String>,
+}
+
+/// Visits every entry of a container file (and of containers nested in it, up to the
+/// configured depth) with its text. Each container is read once.
+pub fn for_each_entry(
+    container: &Path,
+    containers: &ContainerOptions,
+    documents: &DocumentOptions,
+    visit: &mut dyn FnMut(EntryText),
+) -> Result<(), String> {
+    use wedjat_container::Kind;
+    let kind = Kind::for_path(container).ok_or("not a container")?;
+    let bytes = if kind == Kind::Pst {
+        Vec::new()
+    } else {
+        std::fs::read(container).map_err(|e| format!("{}: {e}", container.display()))?
+    };
+    let docs = Documents::new_for_display(documents);
+    let opts = container_options(containers);
+    let mut errors = Vec::new();
+    expand_entries(
+        kind,
+        &bytes,
+        Some(container),
+        container,
+        &[],
+        container,
+        1,
+        containers.max_depth.max(1),
+        &opts,
+        &docs,
+        visit,
+        &mut errors,
+    );
+    match errors.into_iter().next() {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn expand_entries(
+    kind: wedjat_container::Kind,
+    bytes: &[u8],
+    disk: Option<&Path>,
+    outer: &Path,
+    chain: &[String],
+    base: &Path,
+    level: usize,
+    max_depth: usize,
+    opts: &wedjat_container::Options,
+    docs: &Documents,
+    visit: &mut dyn FnMut(EntryText),
+    errors: &mut Vec<String>,
+) {
+    let r = wedjat_container::for_each(kind, bytes, disk, opts, &mut |item| {
+        let mut path = base.to_path_buf();
+        for seg in item.inner.split('/') {
+            if !(seg.is_empty() || seg == "." || seg == "..") {
+                path.push(seg);
+            }
+        }
+        let mut item_chain = chain.to_vec();
+        item_chain.push(item.inner.clone());
+        let file_name = item
+            .inner
+            .rsplit('/')
+            .find(|s| !s.is_empty())
+            .unwrap_or(&item.name)
+            .to_string();
+        if !item.is_dir
+            && !item.message
+            && item.complete
+            && level < max_depth
+            && let Some(nested) = wedjat_container::Kind::for_name(&file_name)
+                .filter(|k| *k != wedjat_container::Kind::Pst)
+        {
+            expand_entries(
+                nested,
+                &item.data,
+                None,
+                outer,
+                &item_chain,
+                &path,
+                level + 1,
+                max_depth,
+                opts,
+                docs,
+                visit,
+                errors,
+            );
+        }
+        let text = if item.is_dir || !item.complete {
+            None
+        } else if item.message {
+            Some(decode(&item.data, false).text.into_owned())
+        } else if let Some(format) = docs.format_for(Path::new(&file_name)) {
+            docs.text_from_bytes(format, &item.data, Path::new(&file_name))
+                .ok()
+        } else if wedjat_match::encoding::is_binary(&item.data) {
+            None
+        } else {
+            Some(decode(&item.data, false).text.into_owned())
+        };
+        visit(EntryText {
+            source: VirtualSource {
+                container: outer.to_path_buf(),
+                chain: item_chain,
+            },
+            path,
+            name: item.name,
+            size: item.size,
+            modified: item.modified,
+            is_dir: item.is_dir,
+            text,
+        });
+        true
+    });
+    if let Err(e) = r {
+        errors.push(format!("{}: {e}", base.display()));
+    }
+}
+
 fn stable_hash(source: &VirtualSource) -> u64 {
     // FNV-1a over the container path and chain: the same entry always gets the same folder.
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;

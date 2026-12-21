@@ -18,7 +18,8 @@ mod engine;
 mod model;
 
 pub use containers::{
-    VirtualItem, extract_virtual_temp, read_virtual, read_virtual_document, save_virtual,
+    EntryText, VirtualItem, extract_virtual_temp, for_each_entry, read_virtual,
+    read_virtual_document, save_virtual,
 };
 pub use documents::read_document;
 pub use engine::{Highlighter, Search, run_to_end, start};

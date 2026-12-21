@@ -26,6 +26,7 @@ mod tab;
 mod theme;
 mod ui_criteria;
 mod ui_detail;
+mod ui_index;
 mod ui_output;
 mod ui_results;
 mod viewer;

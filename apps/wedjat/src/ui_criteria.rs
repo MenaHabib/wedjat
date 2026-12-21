@@ -225,6 +225,25 @@ pub fn search_bar(app: &mut WedjatApp, ui: &mut Ui) {
         if refined {
             ui.label(RichText::new("within earlier results").small().weak());
         }
+        let choices = app.indexes.choices();
+        if !choices.is_empty() {
+            let f = &mut app.tabs[app.active].form;
+            let label = if f.index.is_empty() {
+                "⚡ No index".to_string()
+            } else {
+                format!("⚡ {}", f.index)
+            };
+            egui::ComboBox::from_id_salt("bar_index")
+                .selected_text(label)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut f.index, String::new(), "No index");
+                    for c in &choices {
+                        ui.selectable_value(&mut f.index, c.clone(), c);
+                    }
+                })
+                .response
+                .on_hover_text("Find candidate files with an index (Tools → Indexes…)");
+        }
         ui.separator();
         if ui
             .add(egui::Button::new("★").frame(false))
@@ -322,6 +341,7 @@ fn section(ui: &mut Ui, title: &str, open: bool, add: impl FnOnce(&mut Ui)) {
 
 /// The options drawer on the left.
 pub fn options_drawer(app: &mut WedjatApp, ui: &mut Ui) {
+    let app_choices = app.indexes.choices();
     let f = &mut app.tabs[app.active].form;
     egui::ScrollArea::vertical().show(ui, |ui| {
         ui.add_space(6.0);
@@ -532,6 +552,22 @@ pub fn options_drawer(app: &mut WedjatApp, ui: &mut Ui) {
                     ui.checkbox(&mut c.strip_html, "Search HTML bodies as plain text");
                 });
             });
+        });
+        section(ui, "Index", false, |ui| {
+            ui.label(
+                RichText::new("Use an index to find candidate files quickly. Results are the same; files changed since the index was last updated may be missed.")
+                    .small()
+                    .weak(),
+            );
+            let choices = app_choices.clone();
+            egui::ComboBox::from_id_salt("use_index")
+                .selected_text(if f.index.is_empty() { "No index" } else { f.index.as_str() })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut f.index, String::new(), "No index");
+                    for c in &choices {
+                        ui.selectable_value(&mut f.index, c.clone(), c);
+                    }
+                });
         });
         section(ui, "Folders and speed", false, |ui| {
             ui.checkbox(&mut f.follow_links, "Follow symbolic links");
