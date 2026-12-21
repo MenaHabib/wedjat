@@ -19,6 +19,7 @@ wedjat-walk.workspace = true
 wedjat-extract.workspace = true
 wedjat-cache.workspace = true
 wedjat-container.workspace = true
+wedjat-ocr.workspace = true
 crossbeam-channel.workspace = true
 jiff.workspace = true
 

@@ -70,6 +70,42 @@ pub struct WedjatApp {
     pub indexes: IndexService,
     pub index_ui: ManagerUi,
     pub quick_ui: QuickUi,
+    pub ocr_probe: OcrProbe,
+}
+
+/// The Tesseract program found: its path, version and installed languages.
+pub type TesseractInfo = (std::path::PathBuf, String, Vec<String>);
+
+/// What was found about the Tesseract program (checked when its configured path changes).
+#[derive(Default)]
+pub struct OcrProbe {
+    checked_for: Option<Option<std::path::PathBuf>>,
+    /// Program, version and languages, or why it is unavailable.
+    pub result: Option<Result<TesseractInfo, String>>,
+}
+
+impl OcrProbe {
+    /// Looks for Tesseract (again) if the configured path changed.
+    pub fn check(&mut self, configured: &Option<std::path::PathBuf>) {
+        if self.checked_for.as_ref() == Some(configured) {
+            return;
+        }
+        self.checked_for = Some(configured.clone());
+        self.result = Some(match wedjat_ocr::find_tesseract(configured.as_deref()) {
+            Some(exe) => {
+                let version = wedjat_ocr::version(&exe).unwrap_or_default();
+                let langs = wedjat_ocr::languages(&exe).unwrap_or_default();
+                Ok((exe, version, langs))
+            }
+            None => Err(if configured.is_some() {
+                "Tesseract was not found at that path".into()
+            } else {
+                "Tesseract was not found. Install it (see the Tesseract project's downloads for \
+                 Windows and macOS, or your Linux package manager), or give its path below."
+                    .into()
+            }),
+        });
+    }
 }
 
 const NEW_TAB: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::T);
@@ -147,6 +183,7 @@ impl WedjatApp {
             indexes: IndexService::load(),
             index_ui: ManagerUi::default(),
             quick_ui: QuickUi::default(),
+            ocr_probe: OcrProbe::default(),
         }
     }
 
@@ -211,7 +248,7 @@ impl WedjatApp {
         }
         let built = self.tabs[self.active].form.build();
         match built.and_then(|(c, o)| self.indexes.candidates(&index, &c, &o)) {
-            Ok(paths) => self.tab().start_indexed(paths, &index),
+            Ok((paths, documents)) => self.tab().start_indexed(paths, &index, documents),
             Err(e) => self.tab().error = Some(format!("index '{index}': {e}")),
         }
     }

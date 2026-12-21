@@ -6019,6 +6019,7 @@ dependencies = [
  "wedjat-expr",
  "wedjat-index",
  "wedjat-match",
+ "wedjat-ocr",
  "wedjat-report",
 ]
 
@@ -6041,6 +6042,7 @@ dependencies = [
  "wedjat-core",
  "wedjat-expr",
  "wedjat-index",
+ "wedjat-ocr",
  "wedjat-report",
 ]
 
@@ -6074,6 +6076,7 @@ dependencies = [
  "wedjat-expr",
  "wedjat-extract",
  "wedjat-match",
+ "wedjat-ocr",
  "wedjat-walk",
  "zip",
 ]
@@ -6143,6 +6146,16 @@ dependencies = [
  "sha1",
  "sha2 0.11.0",
  "wedjat-expr",
+]
+
+[[package]]
+name = "wedjat-ocr"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "image",
+ "lopdf",
+ "tempfile",
 ]
 
 [[package]]

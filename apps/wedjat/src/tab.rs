@@ -50,6 +50,8 @@ pub struct SearchTab {
     pub refined: bool,
     /// The index that supplied the candidates of the current search, if any.
     pub via_index: Option<String>,
+    /// Document settings used instead of the form's for the next start.
+    documents_override: Option<wedjat_core::DocumentOptions>,
     /// Term index (for term colours) of each span of each matching line, by (result, line).
     pub term_cache: HashMap<(usize, u64), Vec<u8>>,
     /// Colour source code in the viewer (from the settings).
@@ -95,6 +97,7 @@ impl SearchTab {
             forward: Vec::new(),
             refined: false,
             via_index: None,
+            documents_override: None,
             term_cache: HashMap::new(),
             syntax_colouring: true,
             search: None,
@@ -133,8 +136,17 @@ impl SearchTab {
 
     /// Searches again within the given earlier results (all of them or the selected ones).
     /// Searches the candidates an index found (the results are those of a normal search).
-    pub fn start_indexed(&mut self, paths: Vec<PathBuf>, index: &str) {
+    /// `documents` replaces the form's document settings (an index that recognises text
+    /// in pictures has its candidates checked the same way).
+    pub fn start_indexed(
+        &mut self,
+        paths: Vec<PathBuf>,
+        index: &str,
+        documents: Option<wedjat_core::DocumentOptions>,
+    ) {
+        self.documents_override = documents;
         self.start_with(Some(paths));
+        self.documents_override = None;
         self.refined = false;
         self.via_index = Some(index.to_string());
     }
@@ -156,6 +168,9 @@ impl SearchTab {
                 return;
             }
         };
+        if let Some(d) = self.documents_override.clone() {
+            options.documents = d;
+        }
         if let Some(done) = self.snapshot() {
             self.back.push(done);
             if self.back.len() > MAX_STEPS {

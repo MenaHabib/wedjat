@@ -86,6 +86,10 @@ crate = "wedjat-index"
 allow = ["AGPL-3.0-only"]
 crate = "wedjat-idx"
 
+[[licenses.exceptions]]
+allow = ["AGPL-3.0-only"]
+crate = "wedjat-ocr"
+
 # The pure-Rust bzip2 port keeps the original permissive (BSD-style) bzip2 license.
 [[licenses.exceptions]]
 allow = ["bzip2-1.0.6"]

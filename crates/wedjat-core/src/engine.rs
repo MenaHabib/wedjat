@@ -1052,6 +1052,15 @@ impl Worker<'_> {
         format: wedjat_extract::Format,
     ) -> Option<(TextMatch, Option<&'static str>)> {
         let p = self.p;
+        if p.docs.warn_ocr_missing() {
+            self.report(
+                MessageLevel::Warning,
+                &job.path,
+                "text recognition is on, but the Tesseract program was not found; pictures and \
+                 scanned PDFs are searched without it"
+                    .into(),
+            );
+        }
         let converted = match &job.virt {
             Some(v) => p
                 .docs

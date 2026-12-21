@@ -21,7 +21,7 @@ pub use containers::{
     EntryText, VirtualItem, extract_virtual_temp, for_each_entry, read_virtual,
     read_virtual_document, save_virtual,
 };
-pub use documents::read_document;
+pub use documents::{DocumentReader, read_document};
 pub use engine::{Highlighter, Search, run_to_end, start};
 pub use model::*;
 pub use wedjat_container::Kind as ContainerKind;

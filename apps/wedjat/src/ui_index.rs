@@ -355,19 +355,23 @@ impl IndexService {
     }
 
     /// Candidate files for a search, from an index or group.
+    /// Candidate files for a search, from an index or group, and the document settings to
+    /// check them with when they differ from the search's (an index that recognises text).
     pub fn candidates(
         &self,
         name: &str,
         criteria: &wedjat_core::SearchCriteria,
         options: &wedjat_core::SearchOptions,
-    ) -> Result<Vec<PathBuf>, String> {
+    ) -> Result<(Vec<PathBuf>, Option<wedjat_core::DocumentOptions>), String> {
         let entries = self.registry.resolve(name)?;
         let (paths, problems) = wedjat_index::query::candidates_from(&entries, criteria, options);
-        if problems.is_empty() {
-            Ok(paths)
-        } else {
-            Err(problems.join("; "))
+        if !problems.is_empty() {
+            return Err(problems.join("; "));
         }
+        let mut adjusted = options.clone();
+        wedjat_index::query::options_for(&entries, &mut adjusted);
+        let documents = (adjusted.documents != options.documents).then_some(adjusted.documents);
+        Ok((paths, documents))
     }
 }
 
@@ -702,6 +706,25 @@ fn editor_window(ctx: &egui::Context, m: &mut ManagerUi, svc: &mut IndexService)
                     ui.checkbox(&mut ed.def.include_folders, "Include folders");
                     ui.checkbox(&mut ed.def.containers.archives, "Search inside archives");
                     ui.checkbox(&mut ed.def.containers.mail, "Search inside mail files");
+                    ui.checkbox(&mut ed.def.documents.ocr.enabled, "Recognise text in pictures and scanned PDFs (slow)")
+                        .on_hover_text("Uses the Tesseract program");
+                    if ed.def.documents.ocr.enabled {
+                        ui.horizontal(|ui| {
+                            ui.label("OCR languages");
+                            let mut langs = ed.def.documents.ocr.languages.join("+");
+                            if ui
+                                .add(egui::TextEdit::singleline(&mut langs).hint_text("e.g. eng+deu").desired_width(120.0))
+                                .changed()
+                            {
+                                ed.def.documents.ocr.languages = langs
+                                    .split(['+', ','])
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(str::to_string)
+                                    .collect();
+                            }
+                        });
+                    }
                     ui.horizontal(|ui| {
                         ui.label("Larger files by name only:");
                         ui.add(egui::DragValue::new(&mut ed.max_mb).range(1..=100_000).suffix(" MB"));

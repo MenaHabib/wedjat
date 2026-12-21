@@ -163,6 +163,50 @@ pub struct DocumentOptions {
     pub isolate: bool,
     /// Time limit for converting one document in the helper process.
     pub timeout_secs: u64,
+    /// Text recognition in pictures and scanned PDFs.
+    pub ocr: OcrOptions,
+}
+
+/// Text recognition (OCR) with the Tesseract program.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct OcrOptions {
+    pub enabled: bool,
+    /// Tesseract language codes (e.g. `eng`, `deu`); empty = Tesseract's default.
+    pub languages: Vec<String>,
+    /// The Tesseract program (found automatically when not set).
+    pub tesseract: Option<PathBuf>,
+    /// Recognise text in pictures.
+    pub images: bool,
+    /// Recognise text in the page images of PDFs.
+    pub pdfs: bool,
+    /// Only recognise PDFs that have (almost) no text of their own.
+    pub skip_pdfs_with_text: bool,
+    /// A PDF with fewer visible characters per page than this counts as scanned.
+    pub min_chars_per_page: usize,
+    /// Most PDF pages recognised per file.
+    pub max_pdf_pages: usize,
+    /// Keep recognised text in a cache (recognition is slow).
+    pub cache: bool,
+    /// Time limit for recognising one picture.
+    pub timeout_secs: u64,
+}
+
+impl Default for OcrOptions {
+    fn default() -> Self {
+        OcrOptions {
+            enabled: false,
+            languages: Vec::new(),
+            tesseract: None,
+            images: true,
+            pdfs: true,
+            skip_pdfs_with_text: true,
+            min_chars_per_page: 30,
+            max_pdf_pages: 200,
+            cache: true,
+            timeout_secs: 120,
+        }
+    }
 }
 
 impl Default for DocumentOptions {
@@ -178,6 +222,7 @@ impl Default for DocumentOptions {
             cache_expiry_days: 60,
             isolate: false,
             timeout_secs: 30,
+            ocr: OcrOptions::default(),
         }
     }
 }

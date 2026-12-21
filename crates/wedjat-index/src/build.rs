@@ -187,6 +187,13 @@ impl WedjatIndex {
         summary.errors.extend(list_errors);
         let (existing, with_entries) = self.existing()?;
         let mut writer: IndexWriter = self.index.writer(WRITER_HEAP).map_err(locked)?;
+        let reader = wedjat_core::DocumentReader::new(&self.def.documents);
+        if reader.ocr_missing() {
+            summary.errors.push((
+                self.dir.clone(),
+                "text recognition is on, but the Tesseract program was not found".into(),
+            ));
+        }
         let f = self.fields;
 
         let mut work: Vec<&FileHit> = Vec::new();
@@ -242,7 +249,7 @@ impl WedjatIndex {
                         }
                         let i = next.fetch_add(1, Ordering::Relaxed) as usize;
                         let Some(hit) = work.get(i) else { return };
-                        if let Err(e) = self.index_item(&writer, hit)
+                        if let Err(e) = self.index_item(&writer, &reader, hit)
                             && let Ok(mut v) = errors.lock()
                         {
                             v.push((hit.path.clone(), e));
@@ -309,6 +316,7 @@ impl WedjatIndex {
             resolved.roots.iter().any(|r| p.starts_with(&r.base)) && !resolved.is_excluded(p)
         };
         let writer: IndexWriter = self.index.writer(WRITER_HEAP).map_err(locked)?;
+        let reader = wedjat_core::DocumentReader::new(&self.def.documents);
         let f = self.fields;
         let mut seen = HashSet::new();
         for path in paths {
@@ -336,7 +344,7 @@ impl WedjatIndex {
                         created: meta.created().ok(),
                         ..FileHit::default()
                     };
-                    match self.index_item(&writer, &hit) {
+                    match self.index_item(&writer, &reader, &hit) {
                         Ok(()) => summary.updated += 1,
                         Err(e) => summary.errors.push((path.clone(), e)),
                     }
@@ -360,7 +368,7 @@ impl WedjatIndex {
                                 f.path,
                                 &hit.path.to_string_lossy(),
                             ));
-                            match self.index_item(&writer, hit) {
+                            match self.index_item(&writer, &reader, hit) {
                                 Ok(()) => summary.updated += 1,
                                 Err(e) => summary.errors.push((hit.path.clone(), e)),
                             }
@@ -391,7 +399,12 @@ impl WedjatIndex {
     }
 
     /// Adds one file or folder (and, for archives and mail files, all their entries).
-    fn index_item(&self, writer: &IndexWriter, hit: &FileHit) -> Result<(), String> {
+    fn index_item(
+        &self,
+        writer: &IndexWriter,
+        reader: &wedjat_core::DocumentReader,
+        hit: &FileHit,
+    ) -> Result<(), String> {
         let f = self.fields;
         let mut doc = base_doc(&f, hit);
         let mut error = None;
@@ -436,7 +449,7 @@ impl WedjatIndex {
                 error = Some(e);
             }
         } else if self.def.content && !hit.is_dir && hit.size <= self.def.max_file_bytes {
-            match file_text(&hit.path, &self.def.documents) {
+            match file_text(&hit.path, reader) {
                 Ok(Some(text)) => doc.add_text(f.body, &text),
                 Ok(None) => {}
                 Err(e) => error = Some(e),
@@ -469,16 +482,11 @@ fn base_doc(f: &Fields, hit: &FileHit) -> TantivyDocument {
     doc
 }
 
-/// The text of a file on disk: documents through their reader, other files decoded unless
-/// they look binary.
-fn file_text(path: &Path, docs: &wedjat_core::DocumentOptions) -> Result<Option<String>, String> {
-    let is_document = docs.enabled
-        && wedjat_core::DocumentFormat::for_path(path).is_some_and(|f| {
-            !docs.disabled_formats.iter().any(|d| d == f.id())
-                && (f != wedjat_core::DocumentFormat::Html || docs.html_text_only)
-        });
-    if is_document {
-        return wedjat_core::read_document(path, docs).map(|(t, _)| Some(t));
+/// The text of a file on disk: documents (and pictures, with text recognition) through their
+/// reader, other files decoded unless they look binary.
+fn file_text(path: &Path, reader: &wedjat_core::DocumentReader) -> Result<Option<String>, String> {
+    if reader.reads(path) {
+        return reader.text(path).map(Some);
     }
     let bytes = std::fs::read(path).map_err(|e| format!("cannot read file: {e}"))?;
     if wedjat_match::encoding::is_binary(&bytes) {

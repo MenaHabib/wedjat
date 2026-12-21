@@ -56,6 +56,23 @@ fn main() -> ExitCode {
             );
             ExitCode::SUCCESS
         }
+        Action::ListOcr(configured) => match wedjat_ocr::find_tesseract(configured.as_deref()) {
+            Some(exe) => {
+                let version = wedjat_ocr::version(&exe).unwrap_or_default();
+                println!("{} ({version})", exe.display());
+                match wedjat_ocr::languages(&exe) {
+                    Ok(langs) => println!("languages: {}", langs.join(" ")),
+                    Err(e) => eprintln!("wedjat-cli: {e}"),
+                }
+                ExitCode::SUCCESS
+            }
+            None => {
+                eprintln!(
+                    "wedjat-cli: Tesseract was not found; install it, or give its path with --tesseract"
+                );
+                ExitCode::from(2)
+            }
+        },
         Action::ListXslt => {
             for (name, about, _) in wedjat_report::xslt::SAMPLES {
                 println!("{name:<20} {about}");
@@ -118,6 +135,7 @@ fn run(cli: Cli) -> Result<Stats, String> {
         if !problems.is_empty() {
             return Err(problems.join("; "));
         }
+        wedjat_index::query::options_for(&entries, &mut options);
         options.restrict_to = Some(candidates);
     }
     let search = wedjat_core::start(cli.criteria, options)?;

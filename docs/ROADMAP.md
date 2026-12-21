@@ -63,7 +63,8 @@ apps/
   Still open: keeping Windows hidden/system/archive attributes on copies.
 - [x] **M7 Indexing:** indexes and groups, scheduler and monitor, shared indexes, an indexes window, index search
   interface, `wedjat-idx`. Still open: trying shared indexes on a real network share.
-- [ ] **M8 OCR:** Tesseract component, languages, OCR cache, skipping PDFs that already have text.
+- [x] **M8 OCR:** Tesseract component, languages, OCR cache, skipping PDFs that already have text.
+  Still open: JBIG2 page images; shipping Tesseract with the installers (M10).
 - [ ] **M9 Integration:** shell integration on each OS, alerts, external editors, Lua hooks, policies, single instance,
   portable mode, C ABI + C# wrapper, converter plug-ins, Windows portable-device (MTP) search.
 - [ ] **M10 Release 1.0:** installers, documentation, feature audit against [FEATURES.md](FEATURES.md).

@@ -342,6 +342,7 @@ fn section(ui: &mut Ui, title: &str, open: bool, add: impl FnOnce(&mut Ui)) {
 /// The options drawer on the left.
 pub fn options_drawer(app: &mut WedjatApp, ui: &mut Ui) {
     let app_choices = app.indexes.choices();
+    let probe = &mut app.ocr_probe;
     let f = &mut app.tabs[app.active].form;
     egui::ScrollArea::vertical().show(ui, |ui| {
         ui.add_space(6.0);
@@ -480,6 +481,69 @@ pub fn options_drawer(app: &mut WedjatApp, ui: &mut Ui) {
                         }
                     }
                 }
+            });
+        });
+        section(ui, "Text recognition (OCR)", false, |ui| {
+            let o = &mut f.documents.ocr;
+            ui.checkbox(&mut o.enabled, "Recognise text in pictures and scanned PDFs")
+                .on_hover_text("Uses the Tesseract program. Slow the first time; the text is cached.");
+            probe.check(&o.tesseract);
+            match &probe.result {
+                Some(Ok((exe, version, _))) => {
+                    ui.label(RichText::new(format!("{version} · {}", exe.display())).small().weak());
+                }
+                Some(Err(e)) => {
+                    ui.colored_label(ui.visuals().warn_fg_color, RichText::new(e).small());
+                }
+                None => {}
+            }
+            ui.add_enabled_ui(o.enabled, |ui| {
+                let langs = match &probe.result {
+                    Some(Ok((_, _, l))) => l.clone(),
+                    _ => Vec::new(),
+                };
+                if !langs.is_empty() {
+                    ui.label(RichText::new("Languages").small().strong().weak());
+                    ui.horizontal_wrapped(|ui| {
+                        for l in &langs {
+                            let mut on = o.languages.contains(l);
+                            if ui.checkbox(&mut on, l).changed() {
+                                if on {
+                                    o.languages.push(l.clone());
+                                } else {
+                                    o.languages.retain(|x| x != l);
+                                }
+                            }
+                        }
+                    });
+                    if o.languages.is_empty() {
+                        ui.label(RichText::new("None ticked: Tesseract's default (English).").small().weak());
+                    }
+                }
+                ui.checkbox(&mut o.images, "Pictures");
+                ui.checkbox(&mut o.pdfs, "PDF pages");
+                ui.add_enabled(
+                    o.pdfs,
+                    egui::Checkbox::new(&mut o.skip_pdfs_with_text, "Only PDFs without text of their own"),
+                );
+                ui.checkbox(&mut o.cache, "Keep recognised text in a cache");
+                ui.horizontal(|ui| {
+                    ui.label("Tesseract");
+                    let mut path = o.tesseract.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut path)
+                            .hint_text("found automatically")
+                            .desired_width(150.0),
+                    );
+                    if resp.changed() {
+                        o.tesseract = (!path.trim().is_empty()).then(|| std::path::PathBuf::from(path.trim()));
+                    }
+                    if ui.small_button("…").clicked()
+                        && let Some(p) = rfd::FileDialog::new().pick_file()
+                    {
+                        o.tesseract = Some(p);
+                    }
+                });
             });
         });
         section(ui, "Archives and email", false, |ui| {

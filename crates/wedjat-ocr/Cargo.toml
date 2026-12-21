@@ -1,0 +1,19 @@
+[package]
+name = "wedjat-ocr"
+description = "Text recognition for Wedjat: runs Tesseract on images and on the page images of scanned PDFs."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[dependencies]
+lopdf.workspace = true
+image.workspace = true
+flate2.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

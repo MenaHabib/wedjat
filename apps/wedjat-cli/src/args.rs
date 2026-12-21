@@ -46,6 +46,7 @@ pub enum Action {
     ListFormats,
     ListXslt,
     XsltSample(String),
+    ListOcr(Option<PathBuf>),
 }
 
 pub const HELP: &str = "\
@@ -103,6 +104,13 @@ How to match
       --text-cache             Cache converted document text for faster repeat searches
       --isolate-readers        Convert documents in a separate process (crash-safe)
       --reader-timeout <SECS>  Time limit per document with --isolate-readers (30)
+      --ocr                    Recognise text in pictures and scanned PDFs (needs Tesseract)
+      --ocr-lang <LIST>        Tesseract languages, e.g. eng+deu (see --list-ocr-langs)
+      --tesseract <PATH>       The Tesseract program (found automatically otherwise)
+      --ocr-pdf-all            Also recognise PDFs that have text of their own
+      --no-ocr-pdf             Recognise pictures only, not PDF pages
+      --no-ocr-cache           Do not keep recognised text in the cache
+      --list-ocr-langs         Show the Tesseract program and its languages, and exit
       --no-archives            Do not search inside archives (zip, 7z, tar, gz, bz2, xz)
       --no-email               Do not search inside mail files (eml, mbox, msg, pst)
       --skip-containers <LIST> Container types not to open, e.g. 7z,pst
@@ -370,6 +378,21 @@ pub fn parse(args: &[String]) -> Result<Action, String> {
             "reader-timeout" => {
                 o.documents.timeout_secs = parse_num(&value()?, "--reader-timeout")? as u64;
             }
+            "ocr" => o.documents.ocr.enabled = true,
+            "ocr-lang" => {
+                o.documents.ocr.enabled = true;
+                o.documents.ocr.languages = value()?
+                    .split(['+', ','])
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect();
+            }
+            "tesseract" => o.documents.ocr.tesseract = Some(PathBuf::from(value()?)),
+            "ocr-pdf-all" => o.documents.ocr.skip_pdfs_with_text = false,
+            "no-ocr-pdf" => o.documents.ocr.pdfs = false,
+            "no-ocr-cache" => o.documents.ocr.cache = false,
+            "list-ocr-langs" => return Ok(Action::ListOcr(o.documents.ocr.tesseract.clone())),
             "no-archives" => o.containers.archives = false,
             "no-email" => o.containers.mail = false,
             "skip-containers" => {

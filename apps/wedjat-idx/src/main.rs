@@ -29,6 +29,8 @@ Commands
       --max-size <SIZE>     Larger files are indexed by name only (default 100MB)
       --no-archives         Do not index the contents of archives
       --no-email            Do not index the contents of mail files
+      --ocr                 Recognise text in pictures and scanned PDFs (needs Tesseract)
+      --ocr-lang <LIST>     Tesseract languages, e.g. eng+deu
       --no-update           Create the index without filling it
   update NAME|GROUP         Read new and changed files
       --rebuild             Start from an empty index
@@ -69,7 +71,9 @@ struct Args {
     flags: Vec<(String, Option<String>)>,
 }
 
-const WITH_VALUE: &[&str] = &["dir", "names", "max-size", "map", "name", "in", "type"];
+const WITH_VALUE: &[&str] = &[
+    "dir", "names", "max-size", "map", "name", "in", "type", "ocr-lang",
+];
 
 fn parse(args: &[String]) -> Result<Args, String> {
     let mut a = Args {
@@ -168,6 +172,17 @@ fn run(raw: &[String]) -> Result<ExitCode, String> {
             }
             def.containers.archives = !a.has("no-archives");
             def.containers.mail = !a.has("no-email");
+            if a.has("ocr") || a.has("ocr-lang") {
+                def.documents.ocr.enabled = true;
+                def.documents.ocr.languages = a
+                    .value("ocr-lang")
+                    .unwrap_or("")
+                    .split(['+', ','])
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect();
+            }
             reg.add(IndexEntry {
                 name: name.clone(),
                 dir: dir.clone(),
@@ -433,6 +448,7 @@ fn search(reg: &Registry, a: &Args) -> Result<ExitCode, String> {
     for p in problems {
         eprintln!("wedjat-idx: {p}");
     }
+    wedjat_index::query::options_for(&entries, &mut options);
     options.restrict_to = Some(candidates);
     let search = wedjat_core::start(criteria, options)?;
     let lines = a.has("lines");

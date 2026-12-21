@@ -24,9 +24,19 @@ use wedjat_match::encoding::decode;
 /// Most bytes accepted from the helper process for one document.
 const MAX_HELPER_OUTPUT: u64 = 1024 * 1024 * 1024;
 
+/// Text recognition prepared for one search.
+struct OcrSetup {
+    ocr: wedjat_ocr::Ocr,
+    opts: crate::model::OcrOptions,
+    cache: Option<TextCache>,
+}
+
 /// Prepared document settings for one search.
 pub(crate) struct Documents {
     formats: HashSet<Format>,
+    ocr: Option<OcrSetup>,
+    /// Set once text recognition was wanted but Tesseract was not found, to warn only once.
+    pub ocr_missing: AtomicBool,
     pub raw_fallback: bool,
     cache: Option<TextCache>,
     helper: Option<PathBuf>,
@@ -79,7 +89,42 @@ impl Documents {
             });
         }
         let helper = opts.isolate.then(helper_path).flatten();
+        let ocr_wanted = opts.enabled && opts.ocr.enabled && (opts.ocr.images || opts.ocr.pdfs);
+        let ocr = ocr_wanted
+            .then(|| wedjat_ocr::find_tesseract(opts.ocr.tesseract.as_deref()))
+            .flatten()
+            .map(|exe| {
+                let languages = opts.ocr.languages.join("+");
+                let cache = opts.ocr.cache.then(|| {
+                    let base = opts
+                        .cache_dir
+                        .clone()
+                        .unwrap_or_else(CacheConfig::default_dir);
+                    let key = if languages.is_empty() {
+                        "default".to_string()
+                    } else {
+                        languages.clone()
+                    };
+                    TextCache::open(CacheConfig {
+                        dir: base.join("ocr").join(key),
+                        max_text_bytes: opts.cache_max_text_bytes,
+                        expiry: Duration::from_secs(opts.cache_expiry_days.max(1) * 24 * 60 * 60),
+                    })
+                    .ok()
+                });
+                OcrSetup {
+                    ocr: wedjat_ocr::Ocr {
+                        exe,
+                        languages,
+                        timeout: Duration::from_secs(opts.ocr.timeout_secs.max(1)),
+                    },
+                    opts: opts.ocr.clone(),
+                    cache: cache.flatten(),
+                }
+            });
         Documents {
+            ocr_missing: AtomicBool::new(ocr_wanted && ocr.is_none()),
+            ocr,
             formats,
             raw_fallback: opts.raw_fallback,
             cache,
@@ -89,13 +134,104 @@ impl Documents {
         }
     }
 
-    /// The reader to use for `path`, if its format is enabled.
+    /// The reader to use for `path`, if its format is enabled. Pictures are read when their
+    /// metadata or their text (OCR) is wanted.
     pub fn format_for(&self, path: &Path) -> Option<Format> {
+        let ocr_image = self.ocr.as_ref().is_some_and(|o| o.opts.images)
+            && wedjat_ocr::is_image(&path.to_string_lossy());
+        if ocr_image {
+            return Some(Format::ImageMetadata);
+        }
         Format::for_path(path).filter(|f| self.formats.contains(f))
     }
 
-    /// The text of a document, from the cache or by converting it.
+    /// The text of a document, from the cache or by converting it, plus recognised text when
+    /// text recognition applies.
     pub fn text(
+        &self,
+        path: &Path,
+        format: Format,
+        meta: Option<&Metadata>,
+    ) -> Result<String, String> {
+        let base = if format == Format::ImageMetadata && !self.formats.contains(&format) {
+            // Only the picture's text was asked for, not its metadata.
+            Ok(String::new())
+        } else {
+            self.converted(path, format, meta)
+        };
+        let Some(ocr) = self.ocr.as_ref() else {
+            return base;
+        };
+        match format {
+            Format::ImageMetadata if ocr.opts.images => {
+                let recognised = self.ocr_cached(ocr, path, meta, || ocr.ocr.image_file(path));
+                join_texts(base.unwrap_or_default(), recognised)
+            }
+            Format::Pdf if ocr.opts.pdfs => {
+                let text = base?;
+                if !self.pdf_needs_ocr(ocr, &text, || std::fs::read(path).ok()) {
+                    return Ok(text);
+                }
+                let recognised = self.ocr_cached(ocr, path, meta, || {
+                    let bytes =
+                        std::fs::read(path).map_err(|e| format!("cannot read file: {e}"))?;
+                    ocr.ocr.pdf(&bytes, ocr.opts.max_pdf_pages).map(|(t, _)| t)
+                });
+                join_texts(text, recognised)
+            }
+            _ => base,
+        }
+    }
+
+    /// Whether a PDF's own text is so short that its pages are probably scanned pictures.
+    fn pdf_needs_ocr(
+        &self,
+        ocr: &OcrSetup,
+        text: &str,
+        bytes: impl FnOnce() -> Option<Vec<u8>>,
+    ) -> bool {
+        if !ocr.opts.skip_pdfs_with_text {
+            return true;
+        }
+        let chars = wedjat_ocr::visible_chars(text);
+        if chars
+            >= ocr
+                .opts
+                .min_chars_per_page
+                .saturating_mul(ocr.opts.max_pdf_pages)
+                .max(1)
+        {
+            return false;
+        }
+        let pages = bytes()
+            .and_then(|b| wedjat_ocr::pdf_page_count(&b))
+            .unwrap_or(1)
+            .max(1);
+        chars < ocr.opts.min_chars_per_page.saturating_mul(pages)
+    }
+
+    fn ocr_cached(
+        &self,
+        ocr: &OcrSetup,
+        path: &Path,
+        meta: Option<&Metadata>,
+        recognise: impl FnOnce() -> Result<String, String>,
+    ) -> Result<String, String> {
+        let stamp = meta.map(Stamp::of);
+        if let (Some(cache), Some(stamp)) = (&ocr.cache, stamp)
+            && let Some(text) = cache.get(path, stamp)
+        {
+            return Ok(text);
+        }
+        let text = recognise()?;
+        if let (Some(cache), Some(stamp)) = (&ocr.cache, stamp) {
+            let _ = cache.put(path, stamp, &text);
+        }
+        Ok(text)
+    }
+
+    /// The converted text of a document (without text recognition).
+    fn converted(
         &self,
         path: &Path,
         format: Format,
@@ -130,7 +266,77 @@ impl Documents {
         bytes: &[u8],
         path_hint: &Path,
     ) -> Result<String, String> {
-        wedjat_extract::extract(format, bytes, path_hint)
+        let base = if format == Format::ImageMetadata && !self.formats.contains(&format) {
+            Ok(String::new())
+        } else {
+            wedjat_extract::extract(format, bytes, path_hint)
+        };
+        let Some(ocr) = self.ocr.as_ref() else {
+            return base;
+        };
+        match format {
+            Format::ImageMetadata if ocr.opts.images => {
+                let ext = path_hint
+                    .extension()
+                    .map(|e| e.to_string_lossy().to_ascii_lowercase())
+                    .unwrap_or_else(|| "png".into());
+                join_texts(base.unwrap_or_default(), ocr.ocr.image_bytes(bytes, &ext))
+            }
+            Format::Pdf if ocr.opts.pdfs => {
+                let text = base?;
+                if !self.pdf_needs_ocr(ocr, &text, || Some(bytes.to_vec())) {
+                    return Ok(text);
+                }
+                join_texts(
+                    text,
+                    ocr.ocr.pdf(bytes, ocr.opts.max_pdf_pages).map(|(t, _)| t),
+                )
+            }
+            _ => base,
+        }
+    }
+
+    pub fn warn_ocr_missing(&self) -> bool {
+        self.ocr_missing.swap(false, Ordering::Relaxed)
+    }
+}
+
+/// A document's own text followed by its recognised text. A recognition failure is an error
+/// only when there is no other text.
+fn join_texts(base: String, recognised: Result<String, String>) -> Result<String, String> {
+    match recognised {
+        Ok(r) if base.trim().is_empty() => Ok(r),
+        Ok(r) if r.trim().is_empty() => Ok(base),
+        Ok(r) => Ok(format!("{base}\n{r}")),
+        Err(e) if base.trim().is_empty() => Err(e),
+        Err(_) => Ok(base),
+    }
+}
+
+/// Reads documents the way searches do, for programs that read many files (such as the
+/// indexer): which files have a reader, and their text.
+pub struct DocumentReader(Documents);
+
+impl DocumentReader {
+    pub fn new(opts: &DocumentOptions) -> Self {
+        DocumentReader(Documents::new_for_display(opts))
+    }
+
+    /// Whether `path` is read through a document reader (or text recognition).
+    pub fn reads(&self, path: &Path) -> bool {
+        self.0.format_for(path).is_some()
+    }
+
+    /// The text of a document on disk.
+    pub fn text(&self, path: &Path) -> Result<String, String> {
+        let format = self.0.format_for(path).ok_or("not a document")?;
+        let meta = std::fs::metadata(path).ok();
+        self.0.text(path, format, meta.as_ref())
+    }
+
+    /// Whether text recognition was wanted but the Tesseract program was not found.
+    pub fn ocr_missing(&self) -> bool {
+        self.0.ocr_missing.load(Ordering::Relaxed)
     }
 }
 

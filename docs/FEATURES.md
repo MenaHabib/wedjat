@@ -100,8 +100,13 @@ Windows, macOS and Linux (or on the platforms noted).
 
 ## OCR
 
-- [ ] Text recognition in images and scanned PDFs, with a choice of languages
-- [ ] Recognition cache; skip PDFs that already contain text
+- [x] Text recognition in pictures (PNG, JPEG, TIFF, BMP, GIF, WebP, PNM, JPEG 2000) and scanned PDFs, with a choice
+      of languages, using the Tesseract program (installed separately for now; found automatically)
+- [x] Scanned PDF pages made of JPEG, JPEG 2000, compressed or uncompressed pixels, or fax (CCITT) images
+- [ ] Scanned PDF pages stored as JBIG2 images
+- [x] Recognition cache; skip PDFs that already contain text
+- [x] Works for pictures inside archives and mail, and in indexes
+- [ ] Ship Tesseract with the installers
 
 ## Results
 

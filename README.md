@@ -5,7 +5,7 @@ It is named after the wedjat, the ancient Egyptian Eye of Horus, whose name mean
 
 > **Status: pre-alpha.** The search engine, the command-line tool, the desktop app and document reading (Office,
 > OpenDocument, PDF, RTF, EPUB, MOBI, OneNote, image metadata), archives and email, favourites, saved searches and
-> workspaces, exports, reports, printing, copying found files and indexing work. The remaining features are on the
+> workspaces, exports, reports, printing, copying found files, indexing and text recognition (OCR) work. The remaining features are on the
 > way. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Goals
@@ -61,6 +61,12 @@ wedjat-idx update docs
 
 In the desktop app, use Tools → Indexes… to create and manage indexes, and Tools → Index search… for results as you
 type. Run `wedjat-idx --help` for every command.
+
+## Text recognition
+
+Text recognition (OCR) in pictures and scanned PDFs uses the free [Tesseract](https://github.com/tesseract-ocr/tesseract)
+program, which needs to be installed for now; Wedjat finds it automatically. Turn it on under More options → Text
+recognition, or with `--ocr` (see `wedjat-cli --list-ocr-langs`).
 
 ## Building from source
 

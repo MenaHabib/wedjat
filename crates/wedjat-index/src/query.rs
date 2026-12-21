@@ -418,6 +418,25 @@ pub fn candidates_from(
     (out, problems)
 }
 
+/// Adjusts a search's options for checking candidates from these indexes: when an index
+/// recognises text in pictures (OCR) and the search does not, the check does too, with the
+/// index's languages, so text found through the index is also confirmed in the files.
+pub fn options_for(entries: &[IndexEntry], options: &mut SearchOptions) {
+    if options.documents.ocr.enabled {
+        return;
+    }
+    for e in entries {
+        if let Ok(ix) = WedjatIndex::open(&e.dir)
+            && ix.def.content
+            && ix.def.documents.ocr.enabled
+        {
+            options.documents.enabled = true;
+            options.documents.ocr = ix.def.documents.ocr.clone();
+            return;
+        }
+    }
+}
+
 /// Whether a path is covered by an index's locations (used to tell the user when a search's
 /// locations are only partly indexed).
 pub fn covers(ix: &WedjatIndex, location: &Path) -> bool {
