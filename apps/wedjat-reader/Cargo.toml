@@ -1,0 +1,21 @@
+[package]
+name = "wedjat-reader"
+description = "Helper process that converts one document to text, so a damaged file cannot crash Wedjat."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish = false
+
+[[bin]]
+name = "wedjat-reader"
+path = "src/main.rs"
+
+[dependencies]
+wedjat-extract.workspace = true
+
+[lints]
+workspace = true

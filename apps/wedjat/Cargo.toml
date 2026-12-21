@@ -1,0 +1,29 @@
+[package]
+name = "wedjat"
+description = "Desktop app for Wedjat, a fast cross-platform file and content search tool."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish = false
+
+[[bin]]
+name = "wedjat"
+path = "src/main.rs"
+
+[dependencies]
+wedjat-core.workspace = true
+wedjat-expr.workspace = true
+wedjat-match.workspace = true
+eframe.workspace = true
+egui.workspace = true
+egui_extras.workspace = true
+jiff.workspace = true
+dirs.workspace = true
+image.workspace = true
+
+[lints]
+workspace = true

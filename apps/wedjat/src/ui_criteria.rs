@@ -1,0 +1,508 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Mena Nabil Habib
+//
+// This file is part of Wedjat. Wedjat is free software: you can redistribute
+// it and/or modify it under the terms of the GNU Affero General Public License
+// version 3 as published by the Free Software Foundation. Wedjat is distributed
+// WITHOUT ANY WARRANTY; see the LICENSE file for details.
+
+//! The search bar (name, text, locations, Search) and the options drawer.
+
+use crate::app::WedjatApp;
+use crate::form::{
+    self, METHODS, NAME_TYPES, PRESETS, TEXT_TYPES, date_preview, method_label, preset_label,
+    type_label,
+};
+use crate::theme;
+use egui::{ComboBox, Key, RichText, TextEdit, Ui};
+use wedjat_core::{ExprType, FuzzySensitivity, LocationSyntax, RegexSyntax, Tri};
+
+fn caption(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text).small().strong().weak());
+}
+
+fn type_combo(ui: &mut Ui, id: &str, value: &mut ExprType, choices: &[ExprType]) {
+    ComboBox::from_id_salt(id)
+        .width(118.0)
+        .selected_text(RichText::new(type_label(*value)).small())
+        .show_ui(ui, |ui| {
+            for t in choices {
+                ui.selectable_value(value, *t, type_label(*t));
+            }
+        });
+}
+
+/// A text field with an optional "…" button and a recent-values menu, filling `width`.
+/// Returns (enter pressed, "…" clicked).
+fn input(
+    ui: &mut Ui,
+    value: &mut String,
+    hint: &str,
+    recent: &[String],
+    width: f32,
+    with_editor: bool,
+) -> (bool, bool) {
+    let mut enter = false;
+    let mut editor = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let buttons = if with_editor { 2.0 } else { 1.0 };
+        let field = (width - buttons * 30.0).max(80.0);
+        let resp = ui.add(
+            TextEdit::singleline(value)
+                .hint_text(hint)
+                .desired_width(field)
+                .margin(egui::vec2(8.0, 6.0)),
+        );
+        enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+        if with_editor && ui.button("…").on_hover_text("Edit as a list").clicked() {
+            editor = true;
+        }
+        ui.add_enabled_ui(!recent.is_empty(), |ui| {
+            ui.menu_button("▾", |ui| {
+                ui.set_max_width(460.0);
+                for item in recent {
+                    if ui.button(item).clicked() {
+                        *value = item.clone();
+                        ui.close();
+                    }
+                }
+            })
+            .response
+            .on_hover_text("Recent values");
+        });
+    });
+    (enter, editor)
+}
+
+/// The search bar across the top of the window.
+pub fn search_bar(app: &mut WedjatApp, ui: &mut Ui) {
+    let names = app.history.names.items().to_vec();
+    let texts = app.history.texts.items().to_vec();
+    let locations = app.history.locations.items().to_vec();
+    let running = app.tabs[app.active].is_running();
+    let mut start = false;
+    let mut stop = false;
+    let mut open_editor = false;
+
+    ui.add_space(6.0);
+    let avail = ui.available_width();
+    let button_w = 128.0;
+    let gap = 14.0;
+    let fields = (avail - button_w - gap * 3.0).max(420.0);
+    let (w_name, w_text, w_loc) = (fields * 0.27, fields * 0.38, fields * 0.35);
+    {
+        let f = &mut app.tabs[app.active].form;
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            ui.vertical(|ui| {
+                ui.set_width(w_name);
+                ui.horizontal(|ui| {
+                    caption(ui, "FILE NAME");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.toggle_value(&mut f.name_case, RichText::new("Aa").small())
+                            .on_hover_text("Match case");
+                        type_combo(ui, "name_type", &mut f.name_type, &NAME_TYPES);
+                    });
+                });
+                start |= input(ui, &mut f.name, "e.g. *.pdf;*.docx", &names, w_name, false).0;
+            });
+            ui.vertical(|ui| {
+                ui.set_width(w_text);
+                ui.horizontal(|ui| {
+                    caption(ui, "TEXT IN FILE");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.toggle_value(&mut f.text_case, RichText::new("Aa").small())
+                            .on_hover_text("Match case");
+                        type_combo(ui, "text_type", &mut f.text_type, &TEXT_TYPES);
+                    });
+                });
+                start |= input(
+                    ui,
+                    &mut f.text,
+                    "e.g. invoice AND paid",
+                    &texts,
+                    w_text,
+                    false,
+                )
+                .0;
+            });
+            ui.vertical(|ui| {
+                ui.set_width(w_loc);
+                ui.horizontal(|ui| {
+                    caption(ui, "IN FOLDERS");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.checkbox(&mut f.subfolders, RichText::new("Subfolders").small());
+                    });
+                });
+                let (enter, editor) = input(
+                    ui,
+                    &mut f.locations,
+                    "folders separated by ;",
+                    &locations,
+                    w_loc,
+                    true,
+                );
+                start |= enter;
+                open_editor |= editor;
+            });
+            ui.vertical(|ui| {
+                ui.add_space(22.0);
+                if running {
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new("■  Stop").strong())
+                                .min_size(egui::vec2(button_w, 34.0)),
+                        )
+                        .on_hover_text("Esc")
+                        .clicked()
+                    {
+                        stop = true;
+                    }
+                } else if ui
+                    .add(theme::primary_button("🔍  Search"))
+                    .on_hover_text("F5")
+                    .clicked()
+                {
+                    start = true;
+                }
+            });
+        });
+    }
+    ui.horizontal(|ui| {
+        let label = if app.full_mode {
+            "⚙ Hide options"
+        } else {
+            "⚙ More options"
+        };
+        if ui.selectable_label(app.full_mode, label).clicked() {
+            app.full_mode = !app.full_mode;
+        }
+        if let Some(err) = &app.tabs[app.active].error {
+            ui.colored_label(ui.visuals().error_fg_color, format!("⚠ {err}"));
+        }
+    });
+    ui.add_space(4.0);
+
+    if open_editor {
+        app.locations_editor = Some(
+            wedjat_expr::split::split_outside_quotes(&app.tabs[app.active].form.locations, ';')
+                .join("\n"),
+        );
+    }
+    if stop {
+        app.tab().stop();
+    }
+    if start && !running {
+        app.start_search();
+    }
+}
+
+fn tri_combo(ui: &mut Ui, label: &str, value: &mut Tri) {
+    ui.label(label);
+    ComboBox::from_id_salt(label)
+        .width(84.0)
+        .selected_text(match value {
+            Tri::Ignore => "Any",
+            Tri::On => "Set",
+            Tri::Off => "Not set",
+        })
+        .show_ui(ui, |ui| {
+            ui.selectable_value(value, Tri::Ignore, "Any");
+            ui.selectable_value(value, Tri::On, "Set");
+            ui.selectable_value(value, Tri::Off, "Not set");
+        });
+    ui.end_row();
+}
+
+fn date_row(ui: &mut Ui, label: &str, value: &mut String) {
+    ui.label(label);
+    ui.vertical(|ui| {
+        ui.add(
+            TextEdit::singleline(value)
+                .hint_text("e.g. today -7 days")
+                .desired_width(170.0),
+        );
+        match date_preview(value) {
+            Some(Ok(v)) => {
+                ui.label(RichText::new(format!("= {v}")).small().weak());
+            }
+            Some(Err(e)) => {
+                ui.label(RichText::new(e).small().color(ui.visuals().error_fg_color));
+            }
+            None => {}
+        }
+    });
+    ui.end_row();
+}
+
+fn section(ui: &mut Ui, title: &str, open: bool, add: impl FnOnce(&mut Ui)) {
+    egui::CollapsingHeader::new(RichText::new(title).strong())
+        .default_open(open)
+        .show(ui, add);
+    ui.add_space(2.0);
+}
+
+/// The options drawer on the left.
+pub fn options_drawer(app: &mut WedjatApp, ui: &mut Ui) {
+    let f = &mut app.tabs[app.active].form;
+    egui::ScrollArea::vertical().show(ui, |ui| {
+        ui.add_space(6.0);
+        ui.heading("Options");
+        ui.add_space(4.0);
+        section(ui, "Name", true, |ui| {
+            egui::Grid::new("name_opts").num_columns(2).show(ui, |ui| {
+                ui.label("Kind");
+                ComboBox::from_id_salt("preset")
+                    .selected_text(preset_label(f.preset))
+                    .show_ui(ui, |ui| {
+                        for p in PRESETS {
+                            ui.selectable_value(&mut f.preset, p, preset_label(p));
+                        }
+                    });
+                ui.end_row();
+            });
+            ui.checkbox(&mut f.name_invert, "Show names that do not match");
+            ui.checkbox(&mut f.path_in_name, "Match against the full path");
+        });
+        section(ui, "Dates", false, |ui| {
+            egui::Grid::new("dates").num_columns(2).show(ui, |ui| {
+                date_row(ui, "Modified after", &mut f.modified_after);
+                date_row(ui, "Modified before", &mut f.modified_before);
+                date_row(ui, "Created after", &mut f.created_after);
+                date_row(ui, "Created before", &mut f.created_before);
+                date_row(ui, "Accessed after", &mut f.accessed_after);
+                date_row(ui, "Accessed before", &mut f.accessed_before);
+            });
+        });
+        section(ui, "Size", false, |ui| {
+            egui::Grid::new("size").num_columns(2).show(ui, |ui| {
+                ui.label("At least");
+                ui.add(
+                    TextEdit::singleline(&mut f.size_min)
+                        .hint_text("e.g. 10KB")
+                        .desired_width(120.0),
+                );
+                ui.end_row();
+                ui.label("At most");
+                ui.add(
+                    TextEdit::singleline(&mut f.size_max)
+                        .hint_text("e.g. 2MB")
+                        .desired_width(120.0),
+                );
+                ui.end_row();
+            });
+            for (label, v) in [("At least", &f.size_min), ("At most", &f.size_max)] {
+                if let Err(e) = form::parse_size_field(label, v) {
+                    ui.colored_label(ui.visuals().error_fg_color, e);
+                }
+            }
+        });
+        section(ui, "Attributes", false, |ui| {
+            let a = &mut f.attributes;
+            egui::Grid::new("attrs").num_columns(2).show(ui, |ui| {
+                tri_combo(ui, "Hidden", &mut a.hidden);
+                tri_combo(ui, "Read-only", &mut a.read_only);
+                tri_combo(ui, "Folder", &mut a.folder);
+                tri_combo(ui, "System", &mut a.system);
+                tri_combo(ui, "Archive", &mut a.archive);
+                tri_combo(ui, "Compressed", &mut a.compressed);
+                tri_combo(ui, "Encrypted", &mut a.encrypted);
+                tri_combo(ui, "Indexed", &mut a.indexed);
+                tri_combo(ui, "Offline", &mut a.offline);
+                tri_combo(ui, "Sparse", &mut a.sparse);
+            });
+        });
+        section(ui, "Text matching", false, |ui| {
+            ui.checkbox(&mut f.whole_file, "Boolean expressions span the whole file");
+            ui.checkbox(&mut f.term_wildcards, "* and ? are wildcards in terms");
+            ui.checkbox(&mut f.name_in_text, "Also match the file name");
+            ui.checkbox(&mut f.exclude_binary, "Skip binary files");
+            egui::Grid::new("text_opts").num_columns(2).show(ui, |ui| {
+                ui.label("Regex syntax");
+                ComboBox::from_id_salt("regex")
+                    .selected_text(match f.regex_syntax {
+                        RegexSyntax::Perl => "Perl-style",
+                        RegexSyntax::Classic => "Classic",
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut f.regex_syntax, RegexSyntax::Perl, "Perl-style");
+                        ui.selectable_value(&mut f.regex_syntax, RegexSyntax::Classic, "Classic");
+                    });
+                ui.end_row();
+                ui.label("NEAR distance");
+                ui.add(
+                    egui::DragValue::new(&mut f.near_distance)
+                        .range(1..=100_000)
+                        .suffix(" chars"),
+                );
+                ui.end_row();
+                ui.label("FUZZY tolerance");
+                ComboBox::from_id_salt("fuzzy")
+                    .selected_text(match f.fuzzy {
+                        FuzzySensitivity::Close => "Close",
+                        FuzzySensitivity::Medium => "Medium",
+                        FuzzySensitivity::Loose => "Loose",
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut f.fuzzy, FuzzySensitivity::Close, "Close");
+                        ui.selectable_value(&mut f.fuzzy, FuzzySensitivity::Medium, "Medium");
+                        ui.selectable_value(&mut f.fuzzy, FuzzySensitivity::Loose, "Loose");
+                    });
+                ui.end_row();
+                ui.label("Lines around matches");
+                ui.add(egui::DragValue::new(&mut f.context_lines).range(0..=20));
+                ui.end_row();
+            });
+        });
+        section(ui, "Documents", false, |ui| {
+            let d = &mut f.documents;
+            ui.checkbox(&mut d.enabled, "Search inside documents (Office, PDF, …)");
+            ui.add_enabled_ui(d.enabled, |ui| {
+                ui.checkbox(
+                    &mut d.raw_fallback,
+                    "Also search raw data when the text has no match",
+                );
+                ui.checkbox(&mut d.html_text_only, "HTML: search only the visible text");
+                ui.checkbox(&mut d.cache, "Keep converted text in a cache")
+                    .on_hover_text("Faster repeat searches of the same documents");
+                ui.checkbox(&mut d.isolate, "Convert in a separate process")
+                    .on_hover_text("A damaged file cannot crash Wedjat; slightly slower");
+                ui.label(RichText::new("Formats").small().strong().weak());
+                for format in wedjat_core::DocumentFormat::ALL {
+                    if format == wedjat_core::DocumentFormat::Html {
+                        continue;
+                    }
+                    let id = format.id().to_string();
+                    let mut on = !d.disabled_formats.contains(&id);
+                    if ui.checkbox(&mut on, format.label()).changed() {
+                        if on {
+                            d.disabled_formats.retain(|x| x != &id);
+                        } else {
+                            d.disabled_formats.push(id);
+                        }
+                    }
+                }
+            });
+        });
+        section(ui, "Archives and email", false, |ui| {
+            let c = &mut f.containers;
+            ui.checkbox(
+                &mut c.archives,
+                "Search inside archives (ZIP, 7z, TAR, GZ, BZ2, XZ)",
+            );
+            ui.checkbox(
+                &mut c.mail,
+                "Search inside mail files (EML, MBOX, MSG, PST)",
+            );
+            ui.add_enabled_ui(c.archives || c.mail, |ui| {
+                ui.label(RichText::new("Types").small().strong().weak());
+                ui.horizontal_wrapped(|ui| {
+                    let ids = wedjat_core::ContainerKind::ARCHIVE_IDS
+                        .iter()
+                        .map(|id| (*id, c.archives))
+                        .chain(
+                            wedjat_core::ContainerKind::MAIL_IDS
+                                .iter()
+                                .map(|id| (*id, c.mail)),
+                        );
+                    for (id, group_on) in ids.collect::<Vec<_>>() {
+                        let mut on = !c.disabled.iter().any(|d| d == id);
+                        let resp = ui.add_enabled(group_on, egui::Checkbox::new(&mut on, id));
+                        if resp.changed() {
+                            if on {
+                                c.disabled.retain(|d| d != id);
+                            } else {
+                                c.disabled.push(id.to_string());
+                            }
+                        }
+                    }
+                });
+                egui::Grid::new("container_opts")
+                    .num_columns(2)
+                    .show(ui, |ui| {
+                        ui.label("Containers deep")
+                            .on_hover_text("An archive inside an archive counts as 2");
+                        ui.add(egui::DragValue::new(&mut c.max_depth).range(1..=10));
+                        ui.end_row();
+                        ui.label("Largest entry searched");
+                        let mut mb = c.max_entry_bytes / (1024 * 1024);
+                        if ui
+                            .add(egui::DragValue::new(&mut mb).range(1..=8192).suffix(" MB"))
+                            .changed()
+                        {
+                            c.max_entry_bytes = mb * 1024 * 1024;
+                        }
+                        ui.end_row();
+                        ui.label("Largest archive opened");
+                        let mut mb = c.max_container_bytes / (1024 * 1024);
+                        if ui
+                            .add(egui::DragValue::new(&mut mb).range(1..=65536).suffix(" MB"))
+                            .changed()
+                        {
+                            c.max_container_bytes = mb * 1024 * 1024;
+                        }
+                        ui.end_row();
+                    });
+                ui.add_enabled_ui(c.mail, |ui| {
+                    ui.checkbox(&mut c.attachments, "List attachments under their message");
+                    ui.checkbox(
+                        &mut c.prefix_attachment_names,
+                        "Name attachments: subject - file",
+                    )
+                    .on_hover_text("Lets one file-name pattern match the subject and the file");
+                    ui.checkbox(&mut c.body_items, "Add each message body as a .txt item");
+                    ui.checkbox(&mut c.strip_html, "Search HTML bodies as plain text");
+                });
+            });
+        });
+        section(ui, "Folders and speed", false, |ui| {
+            ui.checkbox(&mut f.follow_links, "Follow symbolic links");
+            egui::Grid::new("speed_opts").num_columns(2).show(ui, |ui| {
+                ui.label("Folder filters");
+                ComboBox::from_id_salt("locsyntax")
+                    .selected_text(match f.location_syntax {
+                        LocationSyntax::Plain => "Plain text",
+                        LocationSyntax::Regex => "Regex",
+                        LocationSyntax::Boolean => "Boolean",
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut f.location_syntax,
+                            LocationSyntax::Plain,
+                            "Plain text",
+                        );
+                        ui.selectable_value(&mut f.location_syntax, LocationSyntax::Regex, "Regex");
+                        ui.selectable_value(
+                            &mut f.location_syntax,
+                            LocationSyntax::Boolean,
+                            "Boolean",
+                        );
+                    });
+                ui.end_row();
+                ui.label("Scheduling");
+                ComboBox::from_id_salt("method")
+                    .selected_text(method_label(f.method))
+                    .show_ui(ui, |ui| {
+                        for m in METHODS {
+                            ui.selectable_value(&mut f.method, m, method_label(m));
+                        }
+                    });
+                ui.end_row();
+                ui.label("Threads");
+                ui.add(
+                    egui::DragValue::new(&mut f.threads)
+                        .range(0..=256)
+                        .custom_formatter(|v, _| {
+                            if v == 0.0 {
+                                "auto".to_string()
+                            } else {
+                                format!("{v}")
+                            }
+                        }),
+                );
+                ui.end_row();
+            });
+        });
+    });
+}

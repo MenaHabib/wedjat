@@ -1,0 +1,25 @@
+[package]
+name = "wedjat-extract"
+description = "Document text extraction for Wedjat: Office, OpenDocument, PDF, RTF, HTML, EPUB, MOBI, OneNote and image metadata."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[dependencies]
+zip.workspace = true
+quick-xml.workspace = true
+calamine.workspace = true
+cfb.workspace = true
+pdf-extract.workspace = true
+mobi.workspace = true
+onenote_parser.workspace = true
+typed-path.workspace = true
+kamadak-exif.workspace = true
+encoding_rs.workspace = true
+
+[lints]
+workspace = true

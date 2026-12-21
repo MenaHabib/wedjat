@@ -1,1 +1,95 @@
-# wedjat
+# Wedjat
+
+**Wedjat** is a fast, cross-platform desktop tool for finding files by name, by content and by metadata, written in Rust.
+It is named after the wedjat, the ancient Egyptian Eye of Horus, whose name means "the whole one".
+
+> **Status: pre-alpha.** The search engine, the command-line tool, the desktop app and document reading (Office,
+> OpenDocument, PDF, RTF, EPUB, MOBI, OneNote, image metadata), archives and email work. Indexing and the remaining
+> features are on the way. See [docs/ROADMAP.md](docs/ROADMAP.md).
+
+## Goals
+
+- **Speed first.** Parallel directory walking and multi-threaded content matching, with results streamed to the UI
+  while the search runs.
+- **Powerful criteria.** Wildcard, regular-expression (Perl-style and classic), Boolean (`AND`/`OR`/`NOT`, `NEAR`,
+  `FUZZY`, `LINERANGE`, `REGEX`), whole-word, fuzzy and file-digest expressions; several locations with exclusions,
+  folder filters and list files; fixed and relative dates; size and attribute filters.
+- **Inside documents.** Office (current and legacy formats), OpenDocument, PDF, RTF, EPUB, MOBI, OneNote, EXIF,
+  archives (ZIP/7Z/TAR/GZ/BZ2/XZ) and email (PST, MSG, EML, MBOX), with optional OCR and a text cache.
+- **Review results fast.** Highlighted matches with surrounding lines, a file viewer with a second search, previews,
+  an image gallery, per-column filters, favourites, search history and refining within results.
+- **Share results.** Reports, printing, CSV/HTML/text/tab-separated/XML export, custom XSLT formats, and copying found
+  files to a folder or ZIP.
+- **Optional indexing** for instant repeat searches.
+- **Windows, macOS and Linux**, with a GUI (egui), a console tool and a C API.
+
+The full feature checklist is in [docs/FEATURES.md](docs/FEATURES.md).
+
+## Desktop app
+
+```bash
+wedjat
+```
+
+Optionally pre-fill a search and start it: `wedjat --name "*.rs" --text "unsafe" --start ~/projects`.
+
+## Command-line example
+
+```bash
+wedjat-cli ~/projects skip:target -n "*.rs" -t "unsafe AND NOT test" -C 1
+```
+
+Run `wedjat-cli --help` for every option.
+
+## Building from source
+
+Requires a recent stable Rust toolchain (see `rust-version` in `Cargo.toml`).
+
+```bash
+cargo build --release
+```
+
+```bash
+cargo test --workspace
+```
+
+## Verifying downloads
+
+Release files on GitHub Releases come with a `SHA256SUMS` file, signed with the Wedjat release key:
+
+- Key: `Wedjat Release Signing (Mena Nabil Habib)` (Ed25519)
+- Fingerprint: `CF08 1BC7 6573 C725 96D4  0EB9 7B4B 1E5C 8BA9 F599`
+- Public key: [docs/release-signing-key.asc](docs/release-signing-key.asc)
+
+Import the key once, check that its fingerprint matches the one above, then verify the checksum file and your download:
+
+```bash
+gpg --import release-signing-key.asc
+```
+
+```bash
+gpg --fingerprint CF081BC76573C72596D40EB97B4B1E5C8BA9F599
+```
+
+```bash
+gpg --verify SHA256SUMS.asc SHA256SUMS
+```
+
+```bash
+sha256sum --check --ignore-missing SHA256SUMS
+```
+
+## License
+
+Wedjat is free and open-source software under the [GNU Affero General Public License v3.0 only](LICENSE)
+(`AGPL-3.0-only`). You may use it for any purpose, also in a company, and change and share it. If you distribute Wedjat or
+a changed version, or let people use a changed version over a network, you must make the complete corresponding source
+code available to them under the same license.
+
+Copyright (C) 2026 Mena Nabil Habib.
+
+The name "Wedjat" and the project's logos are covered by [TRADEMARKS.md](TRADEMARKS.md), not by the software license.
+
+## Contributing
+
+Contributions are welcome, under the same license as the project. See [CONTRIBUTING.md](CONTRIBUTING.md).

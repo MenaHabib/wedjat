@@ -1,0 +1,26 @@
+[package]
+name = "wedjat-container"
+description = "Archives and mailboxes for Wedjat: ZIP, 7z, TAR, GZ, BZ2, XZ, EML, MBOX, MSG and PST, browsed like folders."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[dependencies]
+wedjat-extract.workspace = true
+zip.workspace = true
+tar.workspace = true
+flate2.workspace = true
+bzip2.workspace = true
+lzma-rs.workspace = true
+sevenz-rust2.workspace = true
+mail-parser.workspace = true
+outlook-pst.workspace = true
+cfb.workspace = true
+encoding_rs.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,29 @@
+[package]
+name = "wedjat-core"
+description = "Search engine core for Wedjat, a fast cross-platform file and content search tool."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords = ["search", "grep", "files", "find"]
+categories = ["filesystem", "text-processing"]
+
+[dependencies]
+wedjat-expr.workspace = true
+wedjat-match.workspace = true
+wedjat-walk.workspace = true
+wedjat-extract.workspace = true
+wedjat-cache.workspace = true
+wedjat-container.workspace = true
+crossbeam-channel.workspace = true
+jiff.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+zip.workspace = true
+
+[lints]
+workspace = true

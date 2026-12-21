@@ -1,0 +1,79 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/wedjat-expr",
+    "crates/wedjat-match",
+    "crates/wedjat-walk",
+    "crates/wedjat-extract",
+    "crates/wedjat-cache",
+    "crates/wedjat-container",
+    "crates/wedjat-core",
+    "crates/wedjat-report",
+    "apps/wedjat-cli",
+    "apps/wedjat",
+    "apps/wedjat-reader",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license = "AGPL-3.0-only"
+authors = ["Mena Nabil Habib"]
+repository = "https://github.com/MenaHabib/wedjat"
+readme = "README.md"
+
+[workspace.dependencies]
+wedjat-expr = { path = "crates/wedjat-expr", version = "0.1.0" }
+wedjat-match = { path = "crates/wedjat-match", version = "0.1.0" }
+wedjat-walk = { path = "crates/wedjat-walk", version = "0.1.0" }
+wedjat-extract = { path = "crates/wedjat-extract", version = "0.1.0" }
+wedjat-cache = { path = "crates/wedjat-cache", version = "0.1.0" }
+wedjat-container = { path = "crates/wedjat-container", version = "0.1.0" }
+wedjat-core = { path = "crates/wedjat-core", version = "0.1.0" }
+wedjat-report = { path = "crates/wedjat-report", version = "0.1.0" }
+regex = "1.13"
+fancy-regex = "0.21"
+ignore = "0.4.35"
+crossbeam-channel = "0.5.17"
+jiff = "1.1"
+encoding_rs = "0.8.44"
+md-5 = "0.11"
+sha1 = "0.11"
+sha2 = "0.11"
+dirs = "7"
+tempfile = "3.27"
+assert_cmd = "2.2"
+predicates = "3.1"
+zip = { version = "9.10", default-features = false, features = ["deflate"] }
+quick-xml = "0.43"
+calamine = "0.40"
+cfb = "0.17"
+pdf-extract = "0.12"
+mobi = "0.8"
+onenote_parser = "2.1"
+typed-path = "0.12"
+kamadak-exif = "0.6"
+lz4_flex = "0.14"
+tar = "0.4.47"
+flate2 = "1.1"
+bzip2 = "0.6"
+lzma-rs = "0.3"
+sevenz-rust2 = "0.29"
+mail-parser = "1.0"
+outlook-pst = "1.2"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "tiff", "ico"] }
+eframe = { version = "0.38.1", features = ["persistence", "glow"] }
+egui = "0.38.1"
+egui_extras = { version = "0.38.1", features = ["file", "image", "gif", "webp"] }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

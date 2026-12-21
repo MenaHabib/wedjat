@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Mena Nabil Habib
+//
+// This file is part of Wedjat. Wedjat is free software: you can redistribute
+// it and/or modify it under the terms of the GNU Affero General Public License
+// version 3 as published by the Free Software Foundation. Wedjat is distributed
+// WITHOUT ANY WARRANTY; see the LICENSE file for details.
+
+//! File-system traversal for Wedjat: resolving location lists into search roots and
+//! filters, walking them in parallel, and reading file attributes.
+
+mod attributes;
+mod location;
+mod walker;
+
+pub use attributes::{AttributeFilter, Attributes, Tri, attributes_of};
+pub use location::{Filter, LocationSyntax, Resolved, Root, folder_value, resolve};
+pub use walker::{Entry, WalkEvent, WalkOptions, walk};

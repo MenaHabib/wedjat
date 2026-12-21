@@ -1,0 +1,98 @@
+# cargo-deny configuration: https://embarkstudios.github.io/cargo-deny/
+#
+# Third-party dependencies must use permissive licenses (or MPL-2.0, whose copyleft is per file).
+# Those all go together with Wedjat's own AGPL-3.0-only. Not every other license does (GPL-2.0-only
+# does not, for example), so think before adding one.
+
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+
+[licenses]
+version = 2
+confidence-threshold = 0.9
+unused-allowed-license = "allow"
+allow = [
+    "MIT",
+    "MIT-0",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "BSL-1.0",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "CC0-1.0",
+    "Unlicense",
+    "MPL-2.0",
+]
+
+# Wedjat's own crates are AGPL-3.0-only. Add each new workspace crate here.
+[[licenses.exceptions]]
+allow = ["AGPL-3.0-only"]
+crate = "wedjat-core"
+
+[[licenses.exceptions]]
+allow = ["AGPL-3.0-only"]
+crate = "wedjat-cli"
+
+[[licenses.exceptions]]
+allow = ["AGPL-3.0-only"]
+crate = "wedjat-expr"
+
+[[licenses.exceptions]]
+allow = ["AGPL-3.0-only"]
+crate = "wedjat-match"
+
+[[licenses.exceptions]]
+allow = ["AGPL-3.0-only"]
+crate = "wedjat-walk"
+
+[[licenses.exceptions]]
+allow = ["AGPL-3.0-only"]
+crate = "wedjat-report"
+
+[[licenses.exceptions]]
+allow = ["AGPL-3.0-only"]
+crate = "wedjat"
+
+[[licenses.exceptions]]
+allow = ["AGPL-3.0-only"]
+crate = "wedjat-extract"
+
+[[licenses.exceptions]]
+allow = ["AGPL-3.0-only"]
+crate = "wedjat-cache"
+
+[[licenses.exceptions]]
+allow = ["AGPL-3.0-only"]
+crate = "wedjat-reader"
+
+[[licenses.exceptions]]
+allow = ["AGPL-3.0-only"]
+crate = "wedjat-container"
+
+# The pure-Rust bzip2 port keeps the original permissive (BSD-style) bzip2 license.
+[[licenses.exceptions]]
+allow = ["bzip2-1.0.6"]
+crate = "libbz2-rs-sys"
+
+# Fonts bundled by the GUI toolkit: permissive font licenses, allowed for this crate only.
+[[licenses.exceptions]]
+allow = ["OFL-1.1", "Ubuntu-font-1.0"]
+crate = "epaint_default_fonts"
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

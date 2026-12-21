@@ -1,0 +1,22 @@
+[package]
+name = "wedjat-match"
+description = "Name and content matching engine for Wedjat."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[dependencies]
+wedjat-expr.workspace = true
+regex.workspace = true
+fancy-regex.workspace = true
+encoding_rs.workspace = true
+md-5.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+
+[lints]
+workspace = true
