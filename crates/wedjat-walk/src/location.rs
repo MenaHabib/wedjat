@@ -15,7 +15,7 @@ use wedjat_expr::wildcard::WildcardOptions;
 use wedjat_match::{ExprType, NameMatcher, TextMatchOptions};
 
 /// How folder filters (`folder:`, `skip:`) and path segments are interpreted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum LocationSyntax {
     /// Filters match folder names containing the text (case-insensitive).
     #[default]

@@ -9,7 +9,7 @@ Windows, macOS and Linux (or on the platforms noted).
 - [ ] Index mode with search-as-you-type
 - [ ] Several searches open side by side in tabs
 - [ ] Recent values remembered for every criteria field
-- [ ] Guided search assistant and a regular-expression builder
+- [x] Guided search assistant and a regular-expression builder
 
 ## File names
 
@@ -115,20 +115,22 @@ Windows, macOS and Linux (or on the platforms noted).
 - [ ] Matches: highlighted matching lines, expandable surrounding lines, line numbers, open at a line
 - [ ] Viewer: the whole file with matches highlighted, a second search, an overview bar, word wrap,
       next/previous match, separate highlighting for each search, font and tab size
-- [ ] Syntax colouring for source code
+- [x] Syntax colouring for source code
 - [ ] Image gallery
 - [ ] Document preview with highlighted matches
-- [ ] A colour per search term
-- [ ] Refine: run a new search within all results or only the selected ones; start a new search from selected text
-- [ ] Back and forward through earlier searches without searching again
-- [ ] Favourite searches with descriptions, tags and a filter
-- [ ] Light and dark themes
+- [x] A colour per search term (bold is not offered: the toolkit has no bold monospace face)
+- [x] Refine: run a new search within all results or only the selected ones (archive and mail entries included)
+- [x] Start a new search from a matched word, a matching line or the viewer's find text
+- [ ] Start a new search from any text selected with the mouse
+- [x] Back and forward through earlier searches without searching again
+- [x] Favourite searches with descriptions, tags and a filter
+- [x] Light and dark themes, with a choice of accent colour
 - [ ] Single-window mode
 
 ## Saving, exporting and reports
 
-- [ ] Save and load search criteria (optionally with settings)
-- [ ] Save and load a search tab with its results and history, or all tabs at once
+- [x] Save and load search criteria (optionally with settings)
+- [x] Save and load a search tab with its results and history, or all tabs at once
 - [ ] Export to the clipboard or a file: CSV, HTML, tab-separated (grouped or as a table), text, XML
 - [ ] Output encodings: ASCII, UTF-8 with or without BOM, UTF-16 LE/BE
 - [ ] Custom export formats through XSLT, with example templates
@@ -158,6 +160,7 @@ Windows, macOS and Linux (or on the platforms noted).
 - [ ] Scripting hooks for custom name and line matching
 - [ ] Extensibility: external converters, C API, C# wrapper
 - [ ] Administrator policies, including allowed and blocked search paths
-- [ ] Configurable data folders and a portable mode; history settings
+- [ ] Configurable data folders and a portable mode
+- [x] History settings: values kept per field, clearing on exit, reopening the last search
 - [ ] Phone and media-device search on Windows
 - [ ] Network drives and UNC paths

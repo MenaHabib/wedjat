@@ -12,11 +12,16 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
+mod assistant;
 mod columns;
+mod favourites;
 mod form;
 mod format;
 mod history;
 mod platform;
+mod saved;
+mod settings;
+mod syntax;
 mod tab;
 mod theme;
 mod ui_criteria;

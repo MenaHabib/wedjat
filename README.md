@@ -4,8 +4,8 @@
 It is named after the wedjat, the ancient Egyptian Eye of Horus, whose name means "the whole one".
 
 > **Status: pre-alpha.** The search engine, the command-line tool, the desktop app and document reading (Office,
-> OpenDocument, PDF, RTF, EPUB, MOBI, OneNote, image metadata), archives and email work. Indexing and the remaining
-> features are on the way. See [docs/ROADMAP.md](docs/ROADMAP.md).
+> OpenDocument, PDF, RTF, EPUB, MOBI, OneNote, image metadata), archives and email, favourites, saved searches and
+> workspaces work. Indexing and the remaining features are on the way. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Goals
 

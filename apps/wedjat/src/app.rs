@@ -8,9 +8,13 @@
 
 //! The application shell: tabs, menus, shortcuts, panels and saved settings.
 
+use crate::assistant::{self, Assistant, RegexBuilder, Target};
+use crate::favourites::{self, Draft, FavAction, Favourite, FavouritesUi};
 use crate::form::CriteriaForm;
 use crate::history::{History, Recent};
-use crate::tab::{DetailTab, SearchTab};
+use crate::saved::{self, SearchFile, TabFile, TabState, WorkspaceFile};
+use crate::settings::{self, Settings};
+use crate::tab::{DetailTab, SearchTab, Snapshot};
 use crate::{format, theme, ui_criteria, ui_detail, ui_results};
 use egui::{Key, KeyboardShortcut, Modifiers, Ui};
 use std::time::Duration;
@@ -52,6 +56,12 @@ pub struct WedjatApp {
     show_about: bool,
     /// A short message shown in the status bar (e.g. "Copied 3 paths").
     pub notice: Option<String>,
+    pub settings: Settings,
+    show_settings: bool,
+    pub favourites: Vec<Favourite>,
+    pub fav_ui: FavouritesUi,
+    pub assistant: Assistant,
+    pub regex: RegexBuilder,
 }
 
 const NEW_TAB: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::T);
@@ -62,10 +72,26 @@ const NEXT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F3);
 const PREVIOUS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::SHIFT, Key::F3);
 const SELECT_ALL: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::A);
 const COPY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::C);
+const BACK: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::ArrowLeft);
+const FORWARD: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::ArrowRight);
+const FAVOURITE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::D);
 
 impl WedjatApp {
     pub fn new(cc: &eframe::CreationContext<'_>, startup: crate::Startup) -> Self {
-        theme::install(&cc.egui_ctx);
+        let settings: Settings = cc
+            .storage
+            .and_then(|s| eframe::get_value(s, "settings"))
+            .unwrap_or_default();
+        let favourites: Vec<Favourite> = cc
+            .storage
+            .and_then(|s| eframe::get_value(s, "favourites"))
+            .unwrap_or_default();
+        let last_form: Option<CriteriaForm> = cc
+            .storage
+            .and_then(|s| eframe::get_value(s, "last_form"))
+            .filter(|_| settings.restore_last_search);
+        theme::install(&cc.egui_ctx, settings.accent);
+        cc.egui_ctx.set_theme(settings.theme.preference());
         egui_extras::install_image_loaders(&cc.egui_ctx);
         let get = |key: &str| cc.storage.and_then(|s| s.get_string(key));
         let history = History {
@@ -73,8 +99,10 @@ impl WedjatApp {
             texts: Recent::load(&get("history.texts").unwrap_or_default()),
             locations: Recent::load(&get("history.locations").unwrap_or_default()),
         };
-        let mut form = CriteriaForm::default();
-        if let Some(last) = history.locations.items().first() {
+        let mut form = last_form.unwrap_or_default();
+        if form == CriteriaForm::default()
+            && let Some(last) = history.locations.items().first()
+        {
             form.locations = last.clone();
         }
         if let Some(n) = startup.name {
@@ -99,6 +127,12 @@ impl WedjatApp {
             locations_editor: None,
             show_about: false,
             notice: None,
+            settings,
+            show_settings: false,
+            favourites,
+            fav_ui: FavouritesUi::default(),
+            assistant: Assistant::default(),
+            regex: RegexBuilder::default(),
         }
     }
 
@@ -130,12 +164,161 @@ impl WedjatApp {
 
     /// Starts the active tab's search and records its values in the history.
     pub fn start_search(&mut self) {
-        let form = self.tabs[self.active].form.clone();
-        self.history.names.push(&form.name);
-        self.history.texts.push(&form.text);
-        self.history.locations.push(&form.locations);
+        self.remember_values();
         self.tab().start();
         self.notice = None;
+    }
+
+    fn remember_values(&mut self) {
+        let form = self.tabs[self.active].form.clone();
+        let max = self.settings.history_size;
+        self.history.names.push(&form.name, max);
+        self.history.texts.push(&form.text, max);
+        self.history.locations.push(&form.locations, max);
+    }
+
+    /// Searches again with the current criteria, only within the current results (or only
+    /// the selected ones).
+    pub fn refine(&mut self, selected_only: bool) {
+        self.remember_values();
+        let tab = self.tab();
+        let paths: Vec<std::path::PathBuf> = if selected_only {
+            tab.selected().iter().map(|h| h.path.clone()).collect()
+        } else {
+            tab.results.iter().map(|h| h.path.clone()).collect()
+        };
+        tab.start_within(paths);
+        self.notice = None;
+    }
+
+    /// Opens a new tab that searches the same locations for `text` (as plain text).
+    pub fn new_search_for(&mut self, text: String) {
+        let base = self.tabs[self.active].form.clone();
+        let form = CriteriaForm {
+            text,
+            text_type: wedjat_core::ExprType::Plain,
+            name: String::new(),
+            ..base
+        };
+        self.tabs.push(SearchTab::new(form));
+        self.active = self.tabs.len() - 1;
+        self.start_search();
+    }
+
+    /// Opens the add-to-favourites dialog for the current criteria.
+    pub fn add_favourite(&mut self) {
+        let form = self.tabs[self.active].form.clone();
+        self.fav_ui.draft = Some(Draft {
+            index: None,
+            name: form.title(),
+            form,
+            ..Draft::default()
+        });
+    }
+
+    fn tab_state(tab: &SearchTab) -> TabState {
+        TabState {
+            current: tab.snapshot().unwrap_or_else(|| Snapshot {
+                form: tab.form.clone(),
+                ..Snapshot::default()
+            }),
+            back: tab.back.clone(),
+            forward: tab.forward.clone(),
+        }
+    }
+
+    fn tab_from_state(state: TabState) -> SearchTab {
+        let mut tab = SearchTab::new(state.current.form.clone());
+        tab.back = state.back;
+        tab.forward = state.forward;
+        if state.current.stats.is_some() {
+            tab.restore(state.current);
+        }
+        tab
+    }
+
+    fn report<T>(&mut self, result: Result<T, String>, done: impl FnOnce(T) -> String) {
+        self.notice = Some(match result {
+            Ok(v) => done(v),
+            Err(e) => format!("⚠ {e}"),
+        });
+    }
+
+    pub fn save_search(&mut self, with_settings: bool) {
+        let form = self.tabs[self.active].form.clone();
+        let Some(path) = saved::ask_save(saved::SEARCH_EXT, &saved::file_stem(&form.title()))
+        else {
+            return;
+        };
+        let r = saved::write(&path, &SearchFile::new(form, with_settings));
+        self.report(r, |()| format!("Saved {}", path.display()));
+    }
+
+    pub fn open_search(&mut self) {
+        let Some(path) = saved::ask_open(saved::SEARCH_EXT) else {
+            return;
+        };
+        let r = saved::read::<SearchFile>(&path, saved::SEARCH_EXT);
+        if let Ok(file) = &r {
+            let tab = self.tab();
+            if file.with_settings {
+                tab.form = file.form.clone();
+            } else {
+                tab.form.take_criteria(&file.form);
+            }
+            tab.title = tab.form.title();
+        }
+        self.report(r, |_| format!("Opened {}", path.display()));
+    }
+
+    pub fn save_tab(&mut self) {
+        let state = Self::tab_state(&self.tabs[self.active]);
+        let title = self.tabs[self.active].title.clone();
+        let Some(path) = saved::ask_save(saved::TAB_EXT, &saved::file_stem(&title)) else {
+            return;
+        };
+        let r = saved::write(&path, &TabFile::new(state));
+        self.report(r, |()| format!("Saved {}", path.display()));
+    }
+
+    pub fn open_tab(&mut self) {
+        let Some(path) = saved::ask_open(saved::TAB_EXT) else {
+            return;
+        };
+        let r = saved::read::<TabFile>(&path, saved::TAB_EXT);
+        let r = r.map(|file| {
+            self.tabs.push(Self::tab_from_state(file.tab));
+            self.active = self.tabs.len() - 1;
+        });
+        self.report(r, |()| format!("Opened {}", path.display()));
+    }
+
+    pub fn save_workspace(&mut self) {
+        let tabs: Vec<TabState> = self.tabs.iter().map(Self::tab_state).collect();
+        let Some(path) = saved::ask_save(saved::WORKSPACE_EXT, "workspace") else {
+            return;
+        };
+        let r = saved::write(&path, &WorkspaceFile::new(tabs, self.active));
+        self.report(r, |()| format!("Saved {}", path.display()));
+    }
+
+    pub fn open_workspace(&mut self) {
+        let Some(path) = saved::ask_open(saved::WORKSPACE_EXT) else {
+            return;
+        };
+        let r = saved::read::<WorkspaceFile>(&path, saved::WORKSPACE_EXT);
+        let r = r.and_then(|file| {
+            if file.tabs.is_empty() {
+                return Err("the workspace has no tabs".into());
+            }
+            for tab in &mut self.tabs {
+                tab.stop();
+            }
+            self.tabs = file.tabs.into_iter().map(Self::tab_from_state).collect();
+            self.active = file.active.min(self.tabs.len() - 1);
+            Ok(())
+        });
+        self.report(r, |()| format!("Opened {}", path.display()));
     }
 
     /// Copies the selected paths (one per line) to the clipboard.
@@ -178,6 +361,15 @@ impl WedjatApp {
         if self.tabs[self.active].is_running() && pressed(&STOP) {
             self.tab().stop();
         }
+        if pressed(&BACK) {
+            self.tab().go_back();
+        }
+        if pressed(&FORWARD) {
+            self.tab().go_forward();
+        }
+        if pressed(&FAVOURITE) {
+            self.add_favourite();
+        }
         if self.tabs[self.active].detail == DetailTab::Viewer {
             if pressed(&PREVIOUS) {
                 if let Some(v) = &mut self.tab().viewer {
@@ -201,7 +393,11 @@ impl WedjatApp {
 
     fn menu_bar(&mut self, ui: &mut Ui) {
         egui::MenuBar::new().ui(ui, |ui| {
-            ui.label(egui::RichText::new("👁 Wedjat").strong().color(theme::GOLD));
+            ui.label(
+                egui::RichText::new("👁 Wedjat")
+                    .strong()
+                    .color(theme::accent().color()),
+            );
             ui.add_space(8.0);
             ui.menu_button("File", |ui| {
                 if ui
@@ -221,6 +417,41 @@ impl WedjatApp {
                     .clicked()
                 {
                     self.close_tab(self.active);
+                }
+                ui.separator();
+                if ui.button("Open search…").clicked() {
+                    self.open_search();
+                }
+                if ui.button("Save search…").clicked() {
+                    self.save_search(false);
+                }
+                if ui
+                    .button("Save search with settings…")
+                    .on_hover_text("Also stores matching, document and archive settings")
+                    .clicked()
+                {
+                    self.save_search(true);
+                }
+                ui.separator();
+                if ui.button("Open tab…").clicked() {
+                    self.open_tab();
+                }
+                if ui
+                    .button("Save tab with results…")
+                    .on_hover_text("The results and the Back/Forward steps of this tab")
+                    .clicked()
+                {
+                    self.save_tab();
+                }
+                if ui.button("Open workspace…").clicked() {
+                    self.open_workspace();
+                }
+                if ui
+                    .button("Save workspace…")
+                    .on_hover_text("Every tab")
+                    .clicked()
+                {
+                    self.save_workspace();
                 }
                 ui.separator();
                 if ui.button("Clear history").clicked() {
@@ -249,8 +480,73 @@ impl WedjatApp {
                     self.tab().stop();
                 }
                 ui.separator();
+                let has_results = !self.tabs[self.active].results.is_empty() && !running;
+                let has_selection = !self.tabs[self.active].selection.is_empty() && !running;
+                if ui
+                    .add_enabled(has_results, egui::Button::new("Search within results"))
+                    .clicked()
+                {
+                    self.refine(false);
+                }
+                if ui
+                    .add_enabled(has_selection, egui::Button::new("Search within selected"))
+                    .clicked()
+                {
+                    self.refine(true);
+                }
+                ui.separator();
+                let (can_back, can_forward) = {
+                    let t = &self.tabs[self.active];
+                    (t.can_go_back(), t.can_go_forward())
+                };
+                if ui
+                    .add_enabled(
+                        can_back,
+                        egui::Button::new("Back").shortcut_text(ui.ctx().format_shortcut(&BACK)),
+                    )
+                    .clicked()
+                {
+                    self.tab().go_back();
+                }
+                if ui
+                    .add_enabled(
+                        can_forward,
+                        egui::Button::new("Forward")
+                            .shortcut_text(ui.ctx().format_shortcut(&FORWARD)),
+                    )
+                    .clicked()
+                {
+                    self.tab().go_forward();
+                }
+                ui.separator();
+                if ui
+                    .add(
+                        egui::Button::new("Add to favourites…")
+                            .shortcut_text(ui.ctx().format_shortcut(&FAVOURITE)),
+                    )
+                    .clicked()
+                {
+                    self.add_favourite();
+                }
+                if ui.button("Favourites…").clicked() {
+                    self.fav_ui.open = true;
+                }
+                ui.separator();
                 if ui.button("Clear column filters").clicked() {
                     self.tab().clear_filters();
+                }
+            });
+            ui.menu_button("Tools", |ui| {
+                if ui.button("Search assistant…").clicked() {
+                    let loc = self.tabs[self.active].form.locations.clone();
+                    self.assistant.start(&loc);
+                }
+                if ui.button("Regular-expression builder…").clicked() {
+                    self.regex.open = true;
+                }
+                ui.separator();
+                if ui.button("Settings…").clicked() {
+                    self.show_settings = true;
                 }
             });
             ui.menu_button("View", |ui| {
@@ -260,16 +556,6 @@ impl WedjatApp {
                 ui.radio_value(&mut self.pane, PanePlacement::Right, "Beside the results");
                 ui.radio_value(&mut self.pane, PanePlacement::Below, "Below the results");
                 ui.radio_value(&mut self.pane, PanePlacement::Hidden, "Hidden");
-                ui.separator();
-                ui.label("Theme");
-                let mut theme = ui.ctx().options(|o| o.theme_preference);
-                let before = theme;
-                ui.radio_value(&mut theme, egui::ThemePreference::System, "Follow system");
-                ui.radio_value(&mut theme, egui::ThemePreference::Light, "Light");
-                ui.radio_value(&mut theme, egui::ThemePreference::Dark, "Dark");
-                if theme != before {
-                    ui.ctx().set_theme(theme);
-                }
             });
             ui.menu_button("Help", |ui| {
                 if ui.button("About Wedjat").clicked() {
@@ -380,6 +666,53 @@ impl WedjatApp {
     }
 
     fn windows(&mut self, ctx: &egui::Context) {
+        if self.show_settings {
+            let mut open = true;
+            if settings::window(ctx, &mut open, &mut self.settings) {
+                theme::install(ctx, self.settings.accent);
+                ctx.set_theme(self.settings.theme.preference());
+                for tab in &mut self.tabs {
+                    tab.viewer = None;
+                    tab.syntax_colouring = self.settings.syntax_colouring;
+                }
+            }
+            self.show_settings = open;
+        }
+        match favourites::window(ctx, &mut self.fav_ui, &mut self.favourites) {
+            Some(FavAction::Load(form)) => {
+                let tab = self.tab();
+                tab.form = form;
+                tab.title = tab.form.title();
+            }
+            Some(FavAction::Run(form)) => {
+                self.tabs.push(SearchTab::new(form));
+                self.active = self.tabs.len() - 1;
+                self.start_search();
+            }
+            None => {}
+        }
+        let base = self.tabs[self.active].form.clone();
+        if let Some(form) = assistant::assistant_window(ctx, &mut self.assistant, &base) {
+            self.tabs.push(SearchTab::new(form));
+            self.active = self.tabs.len() - 1;
+            self.start_search();
+        }
+        if let Some((target, pattern)) = assistant::regex_window(ctx, &mut self.regex) {
+            let case = self.regex.case_sensitive;
+            let f = &mut self.tab().form;
+            match target {
+                Target::Text => {
+                    f.text = pattern;
+                    f.text_type = wedjat_core::ExprType::Regex;
+                    f.text_case = case;
+                }
+                Target::Name => {
+                    f.name = pattern;
+                    f.name_type = wedjat_core::ExprType::Regex;
+                    f.name_case = case;
+                }
+            }
+        }
         if self.show_about {
             let mut open = true;
             egui::Window::new("About Wedjat")
@@ -443,6 +776,7 @@ impl eframe::App for WedjatApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let mut running = false;
         for tab in &mut self.tabs {
+            tab.syntax_colouring = self.settings.syntax_colouring;
             tab.poll();
             tab.refresh_view();
             running |= tab.is_running();
@@ -510,9 +844,17 @@ impl eframe::App for WedjatApp {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        storage.set_string("history.names", self.history.names.save());
-        storage.set_string("history.texts", self.history.texts.save());
-        storage.set_string("history.locations", self.history.locations.save());
+        let history = if self.settings.clear_history_on_exit {
+            History::default()
+        } else {
+            self.history.clone()
+        };
+        storage.set_string("history.names", history.names.save());
+        storage.set_string("history.texts", history.texts.save());
+        storage.set_string("history.locations", history.locations.save());
+        eframe::set_value(storage, "settings", &self.settings);
+        eframe::set_value(storage, "favourites", &self.favourites);
+        eframe::set_value(storage, "last_form", &self.tabs[self.active].form);
         storage.set_string("ui.full_mode", self.full_mode.to_string());
         storage.set_string("ui.pane", self.pane.key().to_string());
     }

@@ -71,7 +71,7 @@ fn platform(meta: &Metadata, a: &mut Attributes) {
 fn platform(_meta: &Metadata, _a: &mut Attributes) {}
 
 /// One attribute condition.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Tri {
     /// Do not filter on this attribute.
     #[default]
@@ -93,7 +93,8 @@ impl Tri {
 }
 
 /// Attribute conditions; an item passes when every condition holds.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct AttributeFilter {
     pub archive: Tri,
     pub compressed: Tri,

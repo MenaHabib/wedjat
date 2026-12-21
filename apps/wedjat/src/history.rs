@@ -8,8 +8,8 @@
 
 //! Recently used values for the criteria fields.
 
-/// How many values are kept per field.
-pub const MAX_ENTRIES: usize = 20;
+/// Most values kept per field.
+pub const MAX_ENTRIES: usize = 100;
 
 const SEPARATOR: char = '\u{1f}';
 
@@ -20,15 +20,15 @@ pub struct Recent {
 }
 
 impl Recent {
-    /// Moves `value` to the front (adding it if new) and trims the list.
-    pub fn push(&mut self, value: &str) {
+    /// Moves `value` to the front (adding it if new) and keeps at most `max` values.
+    pub fn push(&mut self, value: &str, max: usize) {
         let value = value.trim();
-        if value.is_empty() {
+        if value.is_empty() || max == 0 {
             return;
         }
         self.items.retain(|v| v != value);
         self.items.insert(0, value.to_string());
-        self.items.truncate(MAX_ENTRIES);
+        self.items.truncate(max);
     }
 
     pub fn items(&self) -> &[String] {
@@ -83,23 +83,23 @@ mod tests {
     #[test]
     fn most_recent_first_without_duplicates() {
         let mut r = Recent::default();
-        r.push("a");
-        r.push("b");
-        r.push("a");
-        r.push("  ");
+        r.push("a", 20);
+        r.push("b", 20);
+        r.push("a", 20);
+        r.push("  ", 20);
         assert_eq!(r.items(), ["a", "b"]);
         for i in 0..30 {
-            r.push(&i.to_string());
+            r.push(&i.to_string(), 20);
         }
-        assert_eq!(r.items().len(), MAX_ENTRIES);
+        assert_eq!(r.items().len(), 20);
         assert_eq!(r.items()[0], "29");
     }
 
     #[test]
     fn round_trip() {
         let mut r = Recent::default();
-        r.push("one two");
-        r.push("*.rs;*.toml");
+        r.push("one two", 20);
+        r.push("*.rs;*.toml", 20);
         assert_eq!(Recent::load(&r.save()), r);
         assert_eq!(Recent::load(""), Recent::default());
     }

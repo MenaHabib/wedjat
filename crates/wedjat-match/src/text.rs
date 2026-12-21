@@ -25,7 +25,7 @@ use std::collections::BTreeSet;
 use wedjat_expr::boolean::{self, BoolExpr, FileLoader, LineRange, Node, Term, TermKind};
 
 /// Expression types available for file names and contents.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum ExprType {
     /// Extended wildcards (file names only).
     Wildcard,
@@ -49,7 +49,7 @@ pub enum ExprType {
 }
 
 /// Regular-expression dialect.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum RegexSyntax {
     /// Perl-compatible syntax (look-around, back-references), via `fancy-regex`.
     #[default]
@@ -116,7 +116,7 @@ impl Default for LineConfig {
 }
 
 /// One matching line. `spans` are byte ranges of hits within `text`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LineHit {
     pub number: u64,
     pub text: String,
@@ -281,6 +281,29 @@ impl TextMatcher {
             ..LineConfig::default()
         };
         self.find(text, &cfg).is_some()
+    }
+
+    /// Which search term produced the hit `span` of `line`: its index among the expression's
+    /// non-negated terms, for giving each term its own colour. `None` for regular expressions
+    /// spanning lines and for spans no single term produces.
+    pub fn term_index(&self, line: &str, span: (usize, usize)) -> Option<usize> {
+        let Kind::Bool(b) = &self.kind else {
+            return None;
+        };
+        let mut index = 0;
+        let mut found = Vec::new();
+        for (i, term) in b.terms.iter().enumerate() {
+            if !b.positive.get(i).copied().unwrap_or(false) {
+                continue;
+            }
+            found.clear();
+            term.find_into(line, 0, &mut found);
+            if found.contains(&span) {
+                return Some(index);
+            }
+            index += 1;
+        }
+        None
     }
 
     /// Finds matching lines in `text`.

@@ -10,15 +10,18 @@
 
 use crate::app::WedjatApp;
 use crate::format;
+use crate::settings::Look;
 use crate::tab::{DetailTab, SearchTab};
-use crate::widgets::{self, highlighted};
+use crate::widgets::{self, Paint, highlighted};
 use egui::{RichText, ScrollArea, Sense, TextEdit, Ui};
+use std::collections::HashMap;
 use wedjat_core::MessageLevel;
 
 /// Most files listed at once in the Matches tab.
 const MAX_FILES_IN_MATCHES: usize = 200;
 
 pub fn show(app: &mut WedjatApp, ui: &mut Ui) {
+    let look = app.settings.look();
     let tab = app.tab();
     let before = tab.detail;
     let title = match tab.selection.len() {
@@ -49,11 +52,20 @@ pub fn show(app: &mut WedjatApp, ui: &mut Ui) {
         tab.sync_viewer();
     }
     ui.separator();
-    match tab.detail {
-        DetailTab::Overview => overview(tab, ui),
-        DetailTab::Matches => matches(tab, ui),
-        DetailTab::Viewer => viewer(tab, ui),
-        DetailTab::Gallery => gallery(tab, ui),
+    let new_search = match tab.detail {
+        DetailTab::Overview => {
+            overview(tab, ui);
+            None
+        }
+        DetailTab::Matches => matches(tab, ui, look),
+        DetailTab::Viewer => viewer(tab, ui, look),
+        DetailTab::Gallery => {
+            gallery(tab, ui);
+            None
+        }
+    };
+    if let Some(text) = new_search {
+        app.new_search_for(text);
     }
 }
 
@@ -132,13 +144,14 @@ fn overview(tab: &SearchTab, ui: &mut Ui) {
     }
 }
 
-fn matches(tab: &mut SearchTab, ui: &mut Ui) {
+/// Returns text to start a new search for, when the user asks for it.
+fn matches(tab: &mut SearchTab, ui: &mut Ui, look: Look) -> Option<String> {
     if tab.form.text.trim().is_empty() {
         ui.label(
             RichText::new("This search has no text criterion, so there are no matching lines.")
                 .weak(),
         );
-        return;
+        return None;
     }
     let selected: Vec<usize> = tab
         .view
@@ -148,9 +161,19 @@ fn matches(tab: &mut SearchTab, ui: &mut Ui) {
         .collect();
     if selected.is_empty() {
         ui.label(RichText::new("Select one or more results to see their matching lines.").weak());
-        return;
+        return None;
     }
+    let mut terms: HashMap<(usize, usize), Vec<u8>> = HashMap::new();
+    if look.term_colours {
+        for &idx in selected.iter().take(MAX_FILES_IN_MATCHES) {
+            for pos in 0..tab.results[idx].lines.len() {
+                terms.insert((idx, pos), tab.term_indices(idx, pos));
+            }
+        }
+    }
+    let paint = Paint::new(look, &[]);
     let mut toggle: Option<(usize, u64)> = None;
+    let mut new_search: Option<String> = None;
     ScrollArea::both()
         .id_salt("matches")
         .auto_shrink([false, false])
@@ -168,7 +191,7 @@ fn matches(tab: &mut SearchTab, ui: &mut Ui) {
                 if hit.lines.is_empty() {
                     ui.label(RichText::new("  (no lines to show)").weak());
                 }
-                for line in &hit.lines {
+                for (pos, line) in hit.lines.iter().enumerate() {
                     let key = (idx, line.number);
                     let has_context = !line.before.is_empty() || !line.after.is_empty();
                     let open = tab.expanded.contains(&key);
@@ -197,15 +220,40 @@ fn matches(tab: &mut SearchTab, ui: &mut Ui) {
                         );
                         // Drop the indentation so the matching text starts at the left edge.
                         let indent = line.text.len() - line.text.trim_start().len();
-                        let spans: Vec<(usize, usize)> = line
+                        let term_of = terms.get(&(idx, pos));
+                        let spans: Vec<(usize, usize, u8)> = line
                             .spans
                             .iter()
-                            .filter(|(s, _)| *s >= indent)
-                            .map(|(s, e)| (s - indent, e - indent))
+                            .enumerate()
+                            .filter(|(_, (s, _))| *s >= indent)
+                            .map(|(k, (s, e))| {
+                                let t = term_of.and_then(|v| v.get(k)).copied().unwrap_or(u8::MAX);
+                                (s - indent, e - indent, t)
+                            })
                             .collect();
-                        let job =
-                            highlighted(ui, &line.text[indent..], &spans, &[], widgets::mono());
-                        ui.add(egui::Label::new(job).wrap());
+                        let job = highlighted(
+                            ui,
+                            &line.text[indent..],
+                            &spans,
+                            &[],
+                            widgets::mono(),
+                            &paint,
+                        );
+                        let resp = ui.add(egui::Label::new(job).wrap().sense(Sense::click()));
+                        resp.context_menu(|ui| {
+                            for &(s, e) in &line.spans {
+                                if let Some(word) = line.text.get(s..e)
+                                    && ui.button(format!("New search for “{word}”")).clicked()
+                                {
+                                    new_search = Some(word.to_string());
+                                    ui.close();
+                                }
+                            }
+                            if ui.button("New search for this line").clicked() {
+                                new_search = Some(line.text.trim().to_string());
+                                ui.close();
+                            }
+                        });
                     });
                     if open {
                         for (i, a) in line.after.iter().enumerate() {
@@ -239,6 +287,7 @@ fn matches(tab: &mut SearchTab, ui: &mut Ui) {
     {
         tab.expanded.insert(key);
     }
+    new_search
 }
 
 fn context_line(ui: &mut Ui, number: u64, text: &str) {
@@ -253,12 +302,14 @@ fn context_line(ui: &mut Ui, number: u64, text: &str) {
     });
 }
 
-fn viewer(tab: &mut SearchTab, ui: &mut Ui) {
+/// Returns text to start a new search for, when the user asks for it.
+fn viewer(tab: &mut SearchTab, ui: &mut Ui, look: Look) -> Option<String> {
     tab.sync_viewer();
     let Some(v) = &mut tab.viewer else {
         ui.label(RichText::new("Select a file to view it here.").weak());
-        return;
+        return None;
     };
+    let mut new_search = None;
     ui.label(RichText::new(v.path.display().to_string()).weak());
     ui.horizontal(|ui| {
         ui.add(
@@ -284,6 +335,13 @@ fn viewer(tab: &mut SearchTab, ui: &mut Ui) {
         ui.checkbox(&mut v.show_primary, "Search matches");
         ui.checkbox(&mut v.show_secondary, "Find");
         ui.checkbox(&mut v.wrap, "Wrap");
+        if ui
+            .add_enabled(!v.query.trim().is_empty(), egui::Button::new("New search"))
+            .on_hover_text("Search all locations for the text in the find box, in a new tab")
+            .clicked()
+        {
+            new_search = Some(v.query.trim().to_string());
+        }
     });
     let marks = v.marked_lines();
     if let Some(i) = v.current {
@@ -297,7 +355,7 @@ fn viewer(tab: &mut SearchTab, ui: &mut Ui) {
         Ok(c) => c,
         Err(e) => {
             ui.colored_label(ui.visuals().error_fg_color, e);
-            return;
+            return new_search;
         }
     };
     let font = widgets::mono();
@@ -332,7 +390,7 @@ fn viewer(tab: &mut SearchTab, ui: &mut Ui) {
         }
         let draw = |ui: &mut Ui, i: usize| {
             let line = &content.lines[i];
-            let p: &[(usize, usize)] = if v.show_primary {
+            let p: &[(usize, usize, u8)] = if v.show_primary {
                 content.primary.get(&i).map_or(&[], Vec::as_slice)
             } else {
                 &[]
@@ -348,7 +406,8 @@ fn viewer(tab: &mut SearchTab, ui: &mut Ui) {
                         .font(font.clone())
                         .weak(),
                 );
-                let job = highlighted(ui, line, p, s, font.clone());
+                let syntax = content.syntax.get(i).map_or(&[][..], Vec::as_slice);
+                let job = highlighted(ui, line, p, s, font.clone(), &Paint::new(look, syntax));
                 let label = egui::Label::new(job);
                 ui.add(if v.wrap { label.wrap() } else { label.extend() });
             });
@@ -398,6 +457,7 @@ fn viewer(tab: &mut SearchTab, ui: &mut Ui) {
         v.scroll_to = Some(((frac * total as f32) as usize).min(total.saturating_sub(1)));
     }
     ui.allocate_rect(full, Sense::hover());
+    new_search
 }
 
 /// Most images shown at once in the gallery.

@@ -24,9 +24,14 @@ pub struct ViewText {
     pub lines: Vec<String>,
     /// How the file was read (encoding, or document format).
     pub encoding: String,
-    /// Matches of the search, by line index (0-based).
-    pub primary: HashMap<usize, Spans>,
+    /// Matches of the search, by line index (0-based), each with its search term's index.
+    pub primary: HashMap<usize, Vec<(usize, usize, u8)>>,
+    /// Source-code colours per line (empty when off or not source code).
+    pub syntax: Vec<Vec<crate::syntax::Span>>,
 }
+
+/// Files larger than this are shown without source-code colours.
+const MAX_SYNTAX_BYTES: usize = 4 * 1024 * 1024;
 
 pub struct Viewer {
     pub path: PathBuf,
@@ -55,10 +60,25 @@ fn split_lines(text: &str) -> Vec<String> {
     lines
 }
 
-fn by_line(hits: Vec<wedjat_match::LineHit>) -> HashMap<usize, Spans> {
+fn by_line(
+    hits: Vec<wedjat_match::LineHit>,
+    h: &Highlighter,
+) -> HashMap<usize, Vec<(usize, usize, u8)>> {
     hits.into_iter()
-        .filter(|h| h.number >= 1)
-        .map(|h| ((h.number - 1) as usize, h.spans))
+        .filter(|l| l.number >= 1)
+        .map(|l| {
+            let spans = l
+                .spans
+                .iter()
+                .map(|&(s, e)| {
+                    let term = h
+                        .term_index(&l.text, (s, e))
+                        .map_or(u8::MAX, |i| u8::try_from(i).unwrap_or(u8::MAX));
+                    (s, e, term)
+                })
+                .collect();
+            ((l.number - 1) as usize, spans)
+        })
         .collect()
 }
 
@@ -71,6 +91,7 @@ impl Viewer {
         highlighter: Option<&Highlighter>,
         docs: &DocumentOptions,
         containers: &ContainerOptions,
+        syntax: bool,
     ) -> Self {
         let content = (|| {
             let size = match source {
@@ -90,12 +111,24 @@ impl Viewer {
                 None => wedjat_core::read_document(&path, docs)?,
             };
             let primary = highlighter
-                .map(|h| by_line(h.lines(&text)))
+                .map(|h| by_line(h.lines(&text), h))
                 .unwrap_or_default();
+            let lines = split_lines(&text);
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let syntax = match crate::syntax::lang_for(&name) {
+                Some(lang) if syntax && text.len() <= MAX_SYNTAX_BYTES => {
+                    crate::syntax::colour(&lines, lang, 4000)
+                }
+                _ => Vec::new(),
+            };
             Ok(ViewText {
-                lines: split_lines(&text),
+                lines,
                 encoding,
                 primary,
+                syntax,
             })
         })();
         let mut v = Viewer {
@@ -207,6 +240,7 @@ mod tests {
             None,
             &DocumentOptions::default(),
             &ContainerOptions::default(),
+            false,
         );
         assert_eq!(
             v.content.as_ref().unwrap().lines,

@@ -11,7 +11,8 @@
 use crate::columns::{Column, ColumnFilter};
 use crate::form::CriteriaForm;
 use crate::viewer::Viewer;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use wedjat_core::{FileHit, Highlighter, Message, Search, SearchEvent, Stats};
 
@@ -24,8 +25,33 @@ pub enum DetailTab {
     Gallery,
 }
 
+/// How many earlier searches each tab keeps for Back and Forward.
+pub const MAX_STEPS: usize = 10;
+
+/// A finished search: its criteria, results and messages. Kept for Back/Forward and saved in
+/// tab and workspace files.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Snapshot {
+    pub form: CriteriaForm,
+    pub results: Vec<FileHit>,
+    pub messages: Vec<Message>,
+    pub stats: Option<Stats>,
+    /// Set when this search was run within the results of the one before it.
+    pub refined: bool,
+}
+
 pub struct SearchTab {
     pub form: CriteriaForm,
+    /// Earlier searches (most recent last) and searches gone back from (most recent last).
+    pub back: Vec<Snapshot>,
+    pub forward: Vec<Snapshot>,
+    /// Whether the current results come from searching within earlier results.
+    pub refined: bool,
+    /// Term index (for term colours) of each span of each matching line, by (result, line).
+    pub term_cache: HashMap<(usize, u64), Vec<u8>>,
+    /// Colour source code in the viewer (from the settings).
+    pub syntax_colouring: bool,
     pub title: String,
     search: Option<Search>,
     pub results: Vec<FileHit>,
@@ -63,6 +89,11 @@ impl SearchTab {
         SearchTab {
             title: form.title(),
             form,
+            back: Vec::new(),
+            forward: Vec::new(),
+            refined: false,
+            term_cache: HashMap::new(),
+            syntax_colouring: true,
             search: None,
             results: Vec::new(),
             messages: Vec::new(),
@@ -94,26 +125,68 @@ impl SearchTab {
 
     /// Starts a new search with the current criteria, replacing previous results.
     pub fn start(&mut self) {
+        self.start_with(None);
+    }
+
+    /// Searches again within the given earlier results (all of them or the selected ones).
+    pub fn start_within(&mut self, paths: Vec<PathBuf>) {
+        if paths.is_empty() {
+            self.error = Some("there are no results to search within".into());
+            return;
+        }
+        self.start_with(Some(paths));
+    }
+
+    fn start_with(&mut self, restrict: Option<Vec<PathBuf>>) {
         self.stop();
-        self.search = None;
-        self.error = None;
-        self.results.clear();
-        self.messages.clear();
-        self.stats = None;
-        self.view.clear();
-        self.selection.clear();
-        self.anchor = None;
-        self.viewer = None;
-        self.expanded.clear();
-        self.title = self.form.title();
-        let (criteria, options) = match self.form.build() {
+        let (criteria, mut options) = match self.form.build() {
             Ok(x) => x,
             Err(e) => {
                 self.error = Some(e);
                 return;
             }
         };
-        self.highlighter = Highlighter::new(&criteria, &options).ok();
+        if let Some(done) = self.snapshot() {
+            self.back.push(done);
+            if self.back.len() > MAX_STEPS {
+                self.back.remove(0);
+            }
+            self.forward.clear();
+        }
+        self.search = None;
+        self.error = None;
+        self.results.clear();
+        self.messages.clear();
+        self.stats = None;
+        self.reset_view();
+        self.refined = restrict.is_some();
+        self.apply_form_state(&criteria, &options);
+        options.restrict_to = restrict;
+        match wedjat_core::start(criteria, options) {
+            Ok(s) => self.search = Some(s),
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    /// Clears the selection, viewer and view caches before showing other results.
+    fn reset_view(&mut self) {
+        self.view.clear();
+        self.selection.clear();
+        self.anchor = None;
+        self.viewer = None;
+        self.expanded.clear();
+        self.term_cache.clear();
+        self.title = self.form.title();
+    }
+
+    /// Sets what the viewer and result list derive from the criteria: highlighting, document
+    /// and archive settings, and the base folders used to shorten displayed folders.
+    fn apply_form_state(
+        &mut self,
+        criteria: &wedjat_core::SearchCriteria,
+        options: &wedjat_core::SearchOptions,
+    ) {
+        self.highlighter = Highlighter::new(criteria, options).ok();
         self.documents = options.documents.clone();
         self.containers = options.containers.clone();
         let cwd = std::env::current_dir().unwrap_or_default();
@@ -126,10 +199,95 @@ impl SearchTab {
             .collect();
         self.bases
             .sort_by_key(|b| std::cmp::Reverse(b.as_os_str().len()));
-        match wedjat_core::start(criteria, options) {
-            Ok(s) => self.search = Some(s),
-            Err(e) => self.error = Some(e),
+    }
+
+    /// The finished search shown now, if any.
+    pub fn snapshot(&self) -> Option<Snapshot> {
+        if self.is_running() || self.stats.is_none() {
+            return None;
         }
+        Some(Snapshot {
+            form: self.form.clone(),
+            results: self.results.clone(),
+            messages: self.messages.clone(),
+            stats: self.stats,
+            refined: self.refined,
+        })
+    }
+
+    /// Shows a finished search once more, without running it.
+    pub fn restore(&mut self, s: Snapshot) {
+        self.stop();
+        self.search = None;
+        self.form = s.form;
+        self.results = s.results;
+        self.messages = s.messages;
+        self.stats = s.stats;
+        self.refined = s.refined;
+        self.error = None;
+        self.reset_view();
+        if let Ok((criteria, options)) = self.form.build() {
+            self.apply_form_state(&criteria, &options);
+        }
+        self.force_refresh();
+    }
+
+    pub fn can_go_back(&self) -> bool {
+        !self.back.is_empty() && !self.is_running()
+    }
+
+    pub fn can_go_forward(&self) -> bool {
+        !self.forward.is_empty() && !self.is_running()
+    }
+
+    /// Back to the previous search (its results as they were).
+    pub fn go_back(&mut self) {
+        if !self.can_go_back() {
+            return;
+        }
+        let Some(previous) = self.back.pop() else {
+            return;
+        };
+        if let Some(current) = self.snapshot() {
+            self.forward.push(current);
+        }
+        self.restore(previous);
+    }
+
+    pub fn go_forward(&mut self) {
+        if !self.can_go_forward() {
+            return;
+        }
+        let Some(next) = self.forward.pop() else {
+            return;
+        };
+        if let Some(current) = self.snapshot() {
+            self.back.push(current);
+        }
+        self.restore(next);
+    }
+
+    /// Term index of each span of the `pos`-th matching line of result `result` (computed
+    /// once, for term colours).
+    pub fn term_indices(&mut self, result: usize, pos: usize) -> Vec<u8> {
+        let Some(line) = self.results.get(result).and_then(|h| h.lines.get(pos)) else {
+            return Vec::new();
+        };
+        if let Some(v) = self.term_cache.get(&(result, line.number)) {
+            return v.clone();
+        }
+        let v: Vec<u8> = line
+            .spans
+            .iter()
+            .map(|&span| {
+                self.highlighter
+                    .as_ref()
+                    .and_then(|h| h.term_index(&line.text, span))
+                    .map_or(u8::MAX, |i| u8::try_from(i).unwrap_or(u8::MAX))
+            })
+            .collect();
+        self.term_cache.insert((result, line.number), v.clone());
+        v
     }
 
     pub fn stop(&mut self) {
@@ -343,6 +501,7 @@ impl SearchTab {
             self.highlighter.as_ref(),
             &self.documents,
             &self.containers,
+            self.syntax_colouring,
         ));
     }
 }

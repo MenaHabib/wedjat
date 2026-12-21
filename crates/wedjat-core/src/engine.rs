@@ -107,6 +107,8 @@ struct Prepared {
     threads: usize,
     docs: Documents,
     containers: Containers,
+    /// Items to search instead of walking (refining within earlier results).
+    restrict: Option<(Vec<PathBuf>, HashSet<PathBuf>)>,
 }
 
 /// Prepared archive and mail settings for one search.
@@ -310,6 +312,14 @@ fn prepare(criteria: &SearchCriteria, options: &SearchOptions) -> Result<Prepare
         threads,
         docs: Documents::new(&options.documents),
         containers: Containers::new(&options.containers),
+        restrict: options.restrict_to.as_ref().map(|list| {
+            let list: Vec<PathBuf> = list
+                .iter()
+                .map(|p| absolute(&p.to_string_lossy(), &cwd))
+                .collect();
+            let set = list.iter().cloned().collect();
+            (list, set)
+        }),
     })
 }
 
@@ -409,6 +419,11 @@ impl Highlighter {
             },
             cr_line_ends: options.cr_line_ends,
         })
+    }
+
+    /// The index of the search term that produced `span` in `line` (for term colours).
+    pub fn term_index(&self, line: &str, span: (usize, usize)) -> Option<usize> {
+        self.matcher.as_ref()?.term_index(line, span)
     }
 
     /// All matching lines of `text` with their match spans (line numbers start at 1).
@@ -620,6 +635,10 @@ impl Worker<'_> {
     }
 
     fn walk(&self, dispatch: &(dyn Fn(Job) + Sync)) {
+        if let Some((list, _)) = &self.p.restrict {
+            self.walk_list(list, dispatch);
+            return;
+        }
         wedjat_walk::walk(
             &self.p.resolved,
             &self.p.walk,
@@ -663,6 +682,57 @@ impl Worker<'_> {
                 }
             },
         );
+    }
+
+    /// Visits a fixed list of items: files and folders on disk, and entries of containers
+    /// (found by opening the container that holds them).
+    fn walk_list(&self, list: &[PathBuf], dispatch: &(dyn Fn(Job) + Sync)) {
+        let mut containers: Vec<PathBuf> = Vec::new();
+        let mut seen: HashSet<PathBuf> = HashSet::new();
+        for path in list {
+            if self.cancelled() {
+                return;
+            }
+            match std::fs::metadata(path) {
+                Ok(meta) => {
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| path.to_string_lossy().into_owned());
+                    let job = Job {
+                        path: path.clone(),
+                        name,
+                        depth: 0,
+                        is_dir: meta.is_dir(),
+                        meta: Some(meta),
+                        virt: None,
+                    };
+                    if let Some(job) = self.check(job) {
+                        dispatch(job);
+                    }
+                }
+                Err(e) => {
+                    let container = path.ancestors().skip(1).find(|a| a.is_file());
+                    match container {
+                        Some(c) => {
+                            if seen.insert(c.to_path_buf()) {
+                                containers.push(c.to_path_buf());
+                            }
+                        }
+                        None => self.report(MessageLevel::Error, path, format!("{e}")),
+                    }
+                }
+            }
+        }
+        for c in containers {
+            if self.cancelled() {
+                return;
+            }
+            match ContainerKind::for_path(&c) {
+                Some(kind) => self.open_container(kind, &c, 0),
+                None => self.report(MessageLevel::Error, &c, "not a container".into()),
+            }
+        }
     }
 
     /// Applies the name, preset, size, date and attribute criteria.
@@ -850,6 +920,14 @@ impl Worker<'_> {
                     message: item.message,
                 })),
             };
+            let listed = self
+                .p
+                .restrict
+                .as_ref()
+                .is_none_or(|(_, set)| set.contains(&job.path));
+            if !listed {
+                return !self.cancelled();
+            }
             if let Some(job) = self.check(job) {
                 if self.p.needs_content() {
                     self.search_content(job);
@@ -1043,7 +1121,7 @@ impl Worker<'_> {
             hit_count,
             matched_lines,
             lines,
-            encoding,
+            encoding: encoding.map(std::borrow::Cow::Borrowed),
             path: job.path,
             source: job.virt.map(|v| v.source),
         };
@@ -1110,6 +1188,33 @@ mod tests {
 
     fn names(hits: &[FileHit]) -> Vec<&str> {
         hits.iter().map(|h| h.name.as_str()).collect()
+    }
+
+    #[test]
+    fn refine_within_results_and_archives() {
+        use std::io::Write;
+        let t = tree();
+        let zip_path = t.path().join("pack.zip");
+        let mut w = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+        for (name, body) in [("a.txt", "river inside"), ("b.txt", "nothing here")] {
+            w.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            w.write_all(body.as_bytes()).unwrap();
+        }
+        w.finish().unwrap();
+        let all = run(t.path(), |c, _| c.content = "river".into());
+        assert!(names(&all).contains(&"a.txt"));
+        let keep: Vec<PathBuf> = all
+            .iter()
+            .filter(|h| h.name == "a.txt" || h.name == "report.txt")
+            .map(|h| h.path.clone())
+            .collect();
+        let refined = run(t.path(), |c, o| {
+            c.content = "river".into();
+            o.restrict_to = Some(keep);
+        });
+        assert_eq!(names(&refined), vec!["report.txt", "a.txt"]);
+        assert!(refined[1].source.is_some());
     }
 
     #[test]

@@ -14,7 +14,8 @@ use wedjat_core::{
 };
 
 /// Every value the criteria panel edits, as typed by the user.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct CriteriaForm {
     pub name: String,
     pub name_type: ExprType,
@@ -134,6 +135,31 @@ pub fn date_preview(value: &str) -> Option<Result<String, String>> {
 }
 
 impl CriteriaForm {
+    /// Copies only the search criteria (name, text, locations, filters) from `other`,
+    /// keeping this form's matching, document and archive settings.
+    pub fn take_criteria(&mut self, other: &CriteriaForm) {
+        self.name = other.name.clone();
+        self.name_type = other.name_type;
+        self.name_case = other.name_case;
+        self.name_invert = other.name_invert;
+        self.preset = other.preset;
+        self.text = other.text.clone();
+        self.text_type = other.text_type;
+        self.text_case = other.text_case;
+        self.locations = other.locations.clone();
+        self.location_syntax = other.location_syntax;
+        self.subfolders = other.subfolders;
+        self.modified_after = other.modified_after.clone();
+        self.modified_before = other.modified_before.clone();
+        self.created_after = other.created_after.clone();
+        self.created_before = other.created_before.clone();
+        self.accessed_after = other.accessed_after.clone();
+        self.accessed_before = other.accessed_before.clone();
+        self.size_min = other.size_min.clone();
+        self.size_max = other.size_max.clone();
+        self.attributes = other.attributes;
+    }
+
     /// A short label for the tab strip.
     pub fn title(&self) -> String {
         let pick = if !self.text.trim().is_empty() {

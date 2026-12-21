@@ -178,6 +178,83 @@ pub fn search_bar(app: &mut WedjatApp, ui: &mut Ui) {
         if ui.selectable_label(app.full_mode, label).clicked() {
             app.full_mode = !app.full_mode;
         }
+        ui.separator();
+        let (can_back, can_forward, has_results, has_selection, refined) = {
+            let t = &app.tabs[app.active];
+            (
+                t.can_go_back(),
+                t.can_go_forward(),
+                !t.results.is_empty() && !t.is_running(),
+                !t.selection.is_empty() && !t.is_running(),
+                t.refined,
+            )
+        };
+        if ui
+            .add_enabled(can_back, egui::Button::new("◀").frame(false))
+            .on_hover_text("Back to the previous search (Alt+Left)")
+            .clicked()
+        {
+            app.tab().go_back();
+        }
+        if ui
+            .add_enabled(can_forward, egui::Button::new("▶").frame(false))
+            .on_hover_text("Forward (Alt+Right)")
+            .clicked()
+        {
+            app.tab().go_forward();
+        }
+        ui.add_enabled_ui(has_results, |ui| {
+            ui.menu_button("⤵ Search within", |ui| {
+                if ui
+                    .button("All results")
+                    .on_hover_text("Run the criteria above on the current results only")
+                    .clicked()
+                {
+                    app.refine(false);
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(has_selection, egui::Button::new("Selected results"))
+                    .clicked()
+                {
+                    app.refine(true);
+                    ui.close();
+                }
+            });
+        });
+        if refined {
+            ui.label(RichText::new("within earlier results").small().weak());
+        }
+        ui.separator();
+        if ui
+            .add(egui::Button::new("★").frame(false))
+            .on_hover_text("Add to favourites (Ctrl+D)")
+            .clicked()
+        {
+            app.add_favourite();
+        }
+        if ui
+            .add(egui::Button::new("☰").frame(false))
+            .on_hover_text("Favourites")
+            .clicked()
+        {
+            app.fav_ui.open = true;
+        }
+        if ui
+            .add(egui::Button::new("🪄").frame(false))
+            .on_hover_text("Search assistant")
+            .clicked()
+        {
+            let loc = app.tabs[app.active].form.locations.clone();
+            app.assistant.start(&loc);
+        }
+        if ui
+            .add(egui::Button::new(RichText::new(".*").monospace()).frame(false))
+            .on_hover_text("Regular-expression builder")
+            .clicked()
+        {
+            app.regex.open = true;
+        }
         if let Some(err) = &app.tabs[app.active].error {
             ui.colored_label(ui.visuals().error_fg_color, format!("⚠ {err}"));
         }

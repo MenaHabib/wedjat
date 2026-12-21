@@ -15,7 +15,7 @@ use wedjat_match::{ExprType, FuzzySensitivity, HashAlgorithm, LineHit, RegexSynt
 use wedjat_walk::{AttributeFilter, LocationSyntax};
 
 /// Preset file-type collections for the file-name criterion.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Preset {
     FoldersOnly,
     FilesOnly,
@@ -115,7 +115,7 @@ impl Default for SearchCriteria {
 }
 
 /// Order in which files are content-searched by [`SearchMethod::Sorted`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum OrderBy {
     /// Path order.
     #[default]
@@ -127,7 +127,7 @@ pub enum OrderBy {
 }
 
 /// How discovery and content searching are scheduled.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum SearchMethod {
     /// Files found by the walker are queued and searched concurrently by worker threads.
     #[default]
@@ -139,7 +139,8 @@ pub enum SearchMethod {
 }
 
 /// How documents (Office, PDF, ...) are read.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct DocumentOptions {
     /// Convert supported document formats to text before searching them.
     pub enabled: bool,
@@ -182,7 +183,8 @@ impl Default for DocumentOptions {
 }
 
 /// How archives and mailboxes are searched.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ContainerOptions {
     /// Search inside archives (ZIP, 7z, TAR, GZ, BZ2, XZ).
     pub archives: bool,
@@ -224,7 +226,7 @@ impl Default for ContainerOptions {
 }
 
 /// Where a result found inside a container lives.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct VirtualSource {
     /// The container file on disk.
     pub container: PathBuf,
@@ -281,6 +283,9 @@ pub struct SearchOptions {
     pub documents: DocumentOptions,
     /// Archive and mailbox settings.
     pub containers: ContainerOptions,
+    /// Search only these items (paths of earlier results, including paths inside containers)
+    /// instead of walking the locations. Used to refine a search within its results.
+    pub restrict_to: Option<Vec<PathBuf>>,
 }
 
 impl Default for SearchOptions {
@@ -316,12 +321,14 @@ impl Default for SearchOptions {
             working_dir: None,
             documents: DocumentOptions::default(),
             containers: ContainerOptions::default(),
+            restrict_to: None,
         }
     }
 }
 
 /// A found file or folder.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct FileHit {
     pub path: PathBuf,
     pub name: String,
@@ -339,13 +346,13 @@ pub struct FileHit {
     pub matched_lines: u64,
     pub lines: Vec<LineHit>,
     /// Text encoding used to read the file, for content searches.
-    pub encoding: Option<&'static str>,
+    pub encoding: Option<std::borrow::Cow<'static, str>>,
     /// Set when the item was found inside an archive or mailbox; `path` is then a display path
     /// made of the container path and the item's path inside it.
     pub source: Option<VirtualSource>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MessageLevel {
     Info,
     Warning,
@@ -353,7 +360,7 @@ pub enum MessageLevel {
 }
 
 /// A warning or error raised during a search (unreadable folder, missing location, ...).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Message {
     pub level: MessageLevel,
     pub path: Option<PathBuf>,
@@ -361,7 +368,8 @@ pub struct Message {
 }
 
 /// Search statistics.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Stats {
     /// Items reported as results.
     pub found_files: u64,

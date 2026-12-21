@@ -12,6 +12,7 @@ keywords = ["search", "grep", "files", "find"]
 categories = ["filesystem", "text-processing"]
 
 [dependencies]
+serde.workspace = true
 wedjat-expr.workspace = true
 wedjat-match.workspace = true
 wedjat-walk.workspace = true

@@ -500,7 +500,7 @@ mod tests {
                 before: vec!["two".into()],
                 after: vec![],
             }],
-            encoding: Some("UTF-8"),
+            encoding: Some("UTF-8".into()),
             source: None,
         }
     }

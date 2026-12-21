@@ -10,7 +10,7 @@
 //! (insertions, deletions, substitutions and adjacent transpositions each cost 1).
 
 /// How different a word may be from the search term.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum FuzzySensitivity {
     /// One edit allowed (terms of 4+ characters).
     Close,

@@ -8,6 +8,7 @@
 
 //! Wedjat's light and dark themes: gold and lapis-blue accents, larger type, roomier spacing.
 
+use crate::settings::Accent;
 use egui::{Color32, CornerRadius, FontId, Margin, Stroke, Style, TextStyle, Theme, Vec2, Visuals};
 
 /// Brand gold (primary action, highlights).
@@ -15,10 +16,35 @@ pub const GOLD: Color32 = Color32::from_rgb(226, 168, 40);
 /// Lapis blue (selection, focus).
 pub const LAPIS: Color32 = Color32::from_rgb(52, 112, 220);
 
-pub fn install(ctx: &egui::Context) {
+static ACCENT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// The accent colour chosen in the settings.
+pub fn accent() -> Accent {
+    Accent::ALL
+        .get(usize::from(
+            ACCENT.load(std::sync::atomic::Ordering::Relaxed),
+        ))
+        .copied()
+        .unwrap_or_default()
+}
+
+pub fn install(ctx: &egui::Context, accent: Accent) {
+    let index = Accent::ALL.iter().position(|a| *a == accent).unwrap_or(0);
+    ACCENT.store(
+        u8::try_from(index).unwrap_or(0),
+        std::sync::atomic::Ordering::Relaxed,
+    );
     ctx.all_styles_mut(common);
-    ctx.set_visuals_of(Theme::Dark, dark());
-    ctx.set_visuals_of(Theme::Light, light());
+    let mut d = dark();
+    let mut l = light();
+    let c = accent.color();
+    for v in [&mut d, &mut l] {
+        v.widgets.hovered.bg_stroke = Stroke::new(1.0, c);
+    }
+    d.hyperlink_color = c;
+    l.hyperlink_color = c.gamma_multiply(0.85);
+    ctx.set_visuals_of(Theme::Dark, d);
+    ctx.set_visuals_of(Theme::Light, l);
 }
 
 fn common(s: &mut Style) {
@@ -94,12 +120,13 @@ fn light() -> Visuals {
 
 /// A filled call-to-action button in the brand colour.
 pub fn primary_button(text: &str) -> egui::Button<'static> {
+    let a = accent();
     egui::Button::new(
         egui::RichText::new(text.to_string())
             .strong()
-            .color(Color32::from_rgb(25, 20, 8)),
+            .color(a.on_color()),
     )
-    .fill(GOLD)
+    .fill(a.color())
     .min_size(Vec2::new(116.0, 34.0))
 }
 
