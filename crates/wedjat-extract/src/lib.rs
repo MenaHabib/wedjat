@@ -21,6 +21,7 @@ mod rtf;
 mod sheets;
 mod xml;
 
+pub use rtf::code_page;
 use std::path::Path;
 
 /// A document format with a text reader.

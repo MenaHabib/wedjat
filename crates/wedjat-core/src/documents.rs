@@ -329,7 +329,7 @@ impl Documents {
 
 /// The version of the built-in readers. Raised when they read more or differently, so that
 /// texts cached by earlier versions are not used.
-pub const READERS_VERSION: u32 = 2;
+pub const READERS_VERSION: u32 = 3;
 
 /// The text from the cache, or from `make`, whose result is then cached.
 fn cached(
