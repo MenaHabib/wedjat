@@ -10,9 +10,8 @@ repository.workspace = true
 readme.workspace = true
 
 [dependencies]
-lopdf.workspace = true
+wedjat-pdf.workspace = true
 image.workspace = true
-flate2.workspace = true
 tempfile.workspace = true
 
 [target.'cfg(unix)'.dependencies]

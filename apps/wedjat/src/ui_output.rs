@@ -544,6 +544,12 @@ pub fn copy_window(
                     ui.vertical(|ui| {
                         ui.checkbox(&mut s.opts.keep_times, "Keep file times");
                         ui.checkbox(&mut s.opts.keep_read_only, "Keep the read-only flag");
+                        if cfg!(windows) {
+                            ui.checkbox(
+                                &mut s.opts.keep_attributes,
+                                "Keep the hidden, system and archive attributes",
+                            );
+                        }
                         ui.checkbox(
                             &mut s.opts.container_files,
                             "For items inside archives or mail, copy the archive or mail file",

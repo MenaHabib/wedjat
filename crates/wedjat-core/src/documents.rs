@@ -302,7 +302,7 @@ impl Documents {
         meta: Option<&Metadata>,
         recognise: impl FnOnce() -> Result<String, String>,
     ) -> Result<String, String> {
-        let variant = format!("ocr1:{}:{}", ocr.ocr.languages, ocr.opts.max_pdf_pages);
+        let variant = format!("ocr2:{}:{}", ocr.ocr.languages, ocr.opts.max_pdf_pages);
         cached(ocr.cache.as_ref(), path, &variant, meta, recognise)
     }
 

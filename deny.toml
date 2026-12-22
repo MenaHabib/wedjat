@@ -92,6 +92,10 @@ crate = "wedjat-ocr"
 
 [[licenses.exceptions]]
 allow = ["AGPL-3.0-only"]
+crate = "wedjat-pdf"
+
+[[licenses.exceptions]]
+allow = ["AGPL-3.0-only"]
 crate = "wedjat-script"
 
 [[licenses.exceptions]]

@@ -67,6 +67,8 @@ pub struct TextMatchOptions {
     /// Evaluate Boolean expressions across the whole text instead of line by line.
     pub whole_text: bool,
     pub regex_syntax: RegexSyntax,
+    /// Ranges of letters in regular expressions include accented letters.
+    pub accented_ranges: bool,
     /// Default `NEAR` distance in characters.
     pub near_distance: usize,
     pub fuzzy_sensitivity: FuzzySensitivity,
@@ -81,6 +83,7 @@ impl Default for TextMatchOptions {
             boolean_wildcards: true,
             whole_text: false,
             regex_syntax: RegexSyntax::Perl,
+            accented_ranges: false,
             near_distance: 100,
             fuzzy_sensitivity: FuzzySensitivity::Medium,
             multiline_max_lines: 10,
@@ -199,7 +202,7 @@ impl TextMatcher {
             }),
             ExprType::MultiLineRegex => {
                 let re = Re::new(
-                    input,
+                    &written(input, opts),
                     !opts.case_sensitive,
                     opts.regex_syntax == RegexSyntax::Perl,
                     true,
@@ -328,13 +331,22 @@ enum TermSource {
     Regex { pattern: String, raw: bool },
 }
 
+/// A regular expression as the user wrote it, with accented letters added when wanted.
+fn written(pattern: &str, opts: &TextMatchOptions) -> String {
+    if opts.accented_ranges {
+        crate::accents::widen(pattern)
+    } else {
+        pattern.to_string()
+    }
+}
+
 fn term_source(term: &Term, ty: ExprType, opts: &TextMatchOptions) -> TermSource {
     let literal = || TermSource::Regex {
         pattern: regex::escape(&term.text),
         raw: false,
     };
     let raw = || TermSource::Regex {
-        pattern: term.text.clone(),
+        pattern: written(&term.text, opts),
         raw: true,
     };
     match (&term.kind, ty) {

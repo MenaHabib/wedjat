@@ -18,5 +18,8 @@ zip = { workspace = true, features = ["deflate"] }
 [dev-dependencies]
 tempfile.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
 [lints]
 workspace = true

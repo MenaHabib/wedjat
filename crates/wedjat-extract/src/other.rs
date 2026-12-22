@@ -12,7 +12,7 @@ use crate::html;
 use std::path::Path;
 
 pub fn pdf(bytes: &[u8]) -> Result<String, String> {
-    pdf_extract::extract_text_from_mem(bytes).map_err(|e| format!("cannot read PDF: {e}"))
+    Ok(wedjat_pdf::Document::open(bytes.to_vec())?.text())
 }
 
 pub fn mobi(bytes: &[u8]) -> Result<String, String> {

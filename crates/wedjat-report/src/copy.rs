@@ -75,6 +75,8 @@ pub struct CopyOptions {
     pub keep_times: bool,
     /// Keep the read-only flag.
     pub keep_read_only: bool,
+    /// Keep the hidden, system and archive attributes (Windows).
+    pub keep_attributes: bool,
     /// For entries of archives and mail files, copy the archive or mail file itself.
     pub container_files: bool,
     /// How archive and mail entries are read.
@@ -88,6 +90,7 @@ impl Default for CopyOptions {
             duplicates: Duplicates::Number,
             keep_times: true,
             keep_read_only: false,
+            keep_attributes: false,
             container_files: false,
             containers: ContainerOptions::default(),
         }
@@ -540,6 +543,10 @@ fn copy_disk_file(
             meta.created().ok(),
         );
     }
+    #[cfg(windows)]
+    if opts.keep_attributes {
+        keep_attributes(&meta, to);
+    }
     if opts.keep_read_only && meta.permissions().readonly() {
         let mut p = std::fs::metadata(to)
             .map_err(|e| e.to_string())?
@@ -548,6 +555,27 @@ fn copy_disk_file(
         std::fs::set_permissions(to, p).map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+/// Gives a copy the hidden, system and archive attributes of the original.
+#[cfg(windows)]
+fn keep_attributes(original: &std::fs::Metadata, copy: &Path) {
+    use std::os::windows::{ffi::OsStrExt, fs::MetadataExt};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL,
+        FILE_ATTRIBUTE_SYSTEM, SetFileAttributesW,
+    };
+    let kept = FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_ARCHIVE;
+    let attributes = match original.file_attributes() & kept {
+        0 => FILE_ATTRIBUTE_NORMAL,
+        some => some,
+    };
+    let path: Vec<u16> = copy.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: `path` ends with a zero and lives longer than the call.
+    #[allow(unsafe_code)]
+    unsafe {
+        SetFileAttributesW(path.as_ptr(), attributes);
+    }
 }
 
 fn set_times(

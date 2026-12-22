@@ -312,6 +312,10 @@ pub struct SearchOptions {
     /// Treat `* ? < >` in Boolean terms as wildcards.
     pub boolean_wildcards: bool,
     pub regex_syntax: RegexSyntax,
+    /// `[a-z]` in regular expressions also finds accented letters such as `é`.
+    pub accented_ranges: bool,
+    /// Search with lower priority, so that other programs are not slowed down.
+    pub low_priority: bool,
     pub near_distance: usize,
     pub fuzzy_sensitivity: FuzzySensitivity,
     pub multiline_max_lines: usize,
@@ -372,6 +376,8 @@ impl Default for SearchOptions {
             whole_file: false,
             boolean_wildcards: true,
             regex_syntax: RegexSyntax::Perl,
+            accented_ranges: false,
+            low_priority: false,
             near_distance: 100,
             fuzzy_sensitivity: FuzzySensitivity::Medium,
             multiline_max_lines: 10,

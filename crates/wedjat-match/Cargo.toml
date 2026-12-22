@@ -10,6 +10,7 @@ repository.workspace = true
 readme.workspace = true
 
 [dependencies]
+unicode-normalization.workspace = true
 serde.workspace = true
 wedjat-expr.workspace = true
 regex.workspace = true

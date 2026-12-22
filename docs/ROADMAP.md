@@ -12,7 +12,7 @@
 | Languages | English only for 1.0. The texts are not prepared for translation yet; that comes with more languages |
 | Telemetry | None |
 | Archives | ZIP/JAR, 7Z, TAR, GZ, BZ2, XZ. RAR is not in official builds (the unrar library's license is non-free) |
-| PDF | Pure-Rust reader now; a bundled pdfium reader planned for page-accurate text |
+| PDF | `hayro`, a PDF renderer in Rust, for text, scanned pages and page pictures; no separate library to ship. It replaced the plan for pdfium after a comparison over 299 PDFs with text: it found 95 % of the words that a reference converter finds (the reader before it 74 %) and crashed on none of 1,133 files |
 | Scripting | Lua 5.4 (mlua), without functions that load code, catch errors or reach outside, and with Wedjat's own pattern matching so that a time limit always works. Picked by benchmark in M9: Lua 5.4, LuaJIT and Luau were within 2x of each other for filter calls; Lua 5.4 builds reliably on every target |
 | API | `wedjat-core` Rust crate, a stable C ABI with a C# wrapper, external converter plug-ins; Python bindings after 1.0 |
 
@@ -26,6 +26,7 @@ crates/
   wedjat-match     content matching (classic and Perl-style regex), fuzzy, encodings, hashing
   wedjat-extract   document, archive and email extractors, isolated in a separate process
   wedjat-cache     compressed text cache
+  wedjat-pdf       PDF text with places, pictures of PDF pages
   wedjat-ocr       Tesseract OCR (optional component)
   wedjat-index     tantivy indexes, groups, scheduler, monitor, shared stores
   wedjat-report    exporters, XSLT, reports, copying found files
@@ -49,8 +50,7 @@ A tick means that the milestone's main work is built. What is still open is name
   Windows/macOS/Linux (started by hand, to save Actions minutes), dependency license gate, signed release
   workflow, workspace skeleton.
 - [x] **M1 Engine + CLI:** traversal; every file-name and content expression type and operator; location syntax; date,
-  size and attribute filters; encodings; scheduling methods; threading; statistics; the command-line tool. Moved to M9: memory-use limit, process
-  priority, accented letters inside regular-expression character ranges.
+  size and attribute filters; encodings; scheduling methods; threading; statistics; the command-line tool.
 - [x] **M2 GUI core:** search bar with name, text and locations; options drawer; search tabs; result table with
   sorting, per-column filters and file-type icons; detail pane (matches, viewer, overview) shown on selection; file
   viewer with a second search and an overview bar; history; light and dark themes; GPU rendering with an OpenGL
@@ -58,22 +58,21 @@ A tick means that the milestone's main work is built. What is still open is name
 - [x] **M3 Documents:** Word, Excel and PowerPoint (current and 97–2003 formats), OpenDocument, PDF, RTF, HTML
   (text only, optional), EPUB, MOBI, OneNote, image metadata; raw-data fallback; readers isolated in a helper
   process (optional, with a time limit); compressed text cache; formats switchable one by one; documents shown as
-  text with highlights in the viewer; image gallery. Still to come: a page-accurate PDF reader based on pdfium, and
+  text with highlights in the viewer; image gallery. Still to come:
   previews that keep the original document layout.
 - [x] **M4 Archives + email:** archives as virtual folders, copying out of archives, PST/MSG/EML/MBOX with attachments.
-  Still open: dragging items out of archives, mail-client profile discovery, newer OST files.
+  Still open: dragging items out of archives, newer OST files.
 - [x] **M5 Productivity:** favourites, back/forward through searches, refining within results, saved tabs,
   assistants, term colours, syntax colouring, themes. Still open: a new search from text selected with the mouse.
 - [x] **M6 Output:** export formats and encodings, XSLT, the reports, printing and preview, copying found files.
-  Still open: keeping Windows hidden/system/archive attributes on copies.
 - [x] **M7 Indexing:** indexes and groups, scheduler and monitor, shared indexes, an indexes window, index search
   interface, `wedjat-idx`. Still open: trying shared indexes on a real network share.
 - [x] **M8 OCR:** Tesseract component, languages, OCR cache, skipping PDFs that already have text.
-  Still open: JBIG2 page images; shipping Tesseract with the installers (M10).
+  Still open: shipping Tesseract with the installers (M10).
 - [x] **M9 Integration:** shell integration on each OS, alerts, external editors, Lua hooks, policies, single instance,
   portable mode, C ABI + C# wrapper, converter plug-ins, Windows portable-device (MTP) search.
   Still open: Finder integration (with the macOS bundle in M10); replacing the Windows system search; trying MTP
-  with a real device. Moved to M10: process priority, accented letters inside regular-expression character ranges.
+  with a real device.
 - [x] **Review:** data loss, security, wrong results and window freezes found in a review of M1–M9, corrected.
 - [ ] **M10 Release 1.0:** one full test run on Windows, macOS and Linux and trying every feature there; the open items above, or a decision to leave them for later;
   installers; documentation; feature audit against [FEATURES.md](FEATURES.md).

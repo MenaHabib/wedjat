@@ -417,6 +417,8 @@ pub fn options_drawer(app: &mut WedjatApp, ui: &mut Ui) {
             ui.checkbox(&mut f.term_wildcards, "* and ? are wildcards in terms");
             ui.checkbox(&mut f.name_in_text, "Also match the file name");
             ui.checkbox(&mut f.exclude_binary, "Skip binary files");
+            ui.checkbox(&mut f.accented_ranges, "[a-z] in regular expressions finds é, too")
+                .on_hover_text("Ranges of letters include the accented forms of those letters");
             egui::Grid::new("text_opts").num_columns(2).show(ui, |ui| {
                 ui.label("Regex syntax");
                 ComboBox::from_id_salt("regex")
@@ -733,6 +735,10 @@ pub fn options_drawer(app: &mut WedjatApp, ui: &mut Ui) {
         });
         section(ui, "Folders and speed", false, |ui| {
             ui.checkbox(&mut f.follow_links, "Follow symbolic links");
+            if cfg!(any(windows, target_os = "linux")) {
+                ui.checkbox(&mut f.low_priority, "Give way to other programs")
+                    .on_hover_text("Searches with lower priority, so that other work stays fast");
+            }
             egui::Grid::new("speed_opts").num_columns(2).show(ui, |ui| {
                 ui.label("Folder filters");
                 ComboBox::from_id_salt("locsyntax")

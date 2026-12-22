@@ -210,6 +210,17 @@ fn add_entries(
                     }
                     continue;
                 }
+                if loc.trim() == "<Mail>" {
+                    let folders = mail_folders();
+                    if folders.is_empty() {
+                        return Err("no mail folders were found on this computer".into());
+                    }
+                    out.roots.extend(folders.into_iter().map(|base| Root {
+                        base,
+                        parts: Vec::new(),
+                    }));
+                    continue;
+                }
                 let expanded = locations::expand(&loc, &folder_value)?;
                 out.roots.push(make_root(&expanded, ty, cwd)?);
             }
@@ -308,6 +319,42 @@ fn make_root(location: &str, ty: LocationSyntax, cwd: &Path) -> Result<Root, Str
         base: absolute(&base_str, cwd),
         parts,
     })
+}
+
+/// The folders where mail programs keep mailboxes that can be searched (MBOX and PST files).
+fn mail_folders() -> Vec<PathBuf> {
+    let below =
+        |dir: Option<PathBuf>, parts: &[&str]| dir.map(|d| parts.iter().fold(d, |d, p| d.join(p)));
+    let (home, config, local) = (dirs::home_dir(), dirs::config_dir(), dirs::data_local_dir());
+    let documents = own(dirs::document_dir(), "Documents");
+    let candidates = if cfg!(windows) {
+        vec![
+            below(config, &["Thunderbird", "Profiles"]),
+            below(local, &["Microsoft", "Outlook"]),
+            below(documents, &["Outlook Files"]),
+        ]
+    } else if cfg!(target_os = "macos") {
+        vec![below(home, &["Library", "Thunderbird", "Profiles"])]
+    } else {
+        vec![
+            below(home.clone(), &[".thunderbird"]),
+            below(
+                home.clone(),
+                &["snap", "thunderbird", "common", ".thunderbird"],
+            ),
+            below(
+                home.clone(),
+                &[".var", "app", "org.mozilla.Thunderbird", ".thunderbird"],
+            ),
+            below(local, &["evolution", "mail"]),
+            below(home, &["Mail"]),
+        ]
+    };
+    candidates
+        .into_iter()
+        .flatten()
+        .filter(|p| p.is_dir())
+        .collect()
 }
 
 fn all_local_drives() -> Vec<PathBuf> {

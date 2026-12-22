@@ -20,6 +20,8 @@ use std::sync::{Arc, Mutex};
 /// Traversal options.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WalkOptions {
+    /// Give way to other work on the computer.
+    pub low_priority: bool,
     pub subfolders: bool,
     pub follow_links: bool,
     /// Worker threads (0 = one per CPU core).
@@ -29,6 +31,7 @@ pub struct WalkOptions {
 impl Default for WalkOptions {
     fn default() -> Self {
         WalkOptions {
+            low_priority: false,
             subfolders: true,
             follow_links: false,
             threads: 0,
@@ -219,12 +222,16 @@ fn walk_root(
     });
 
     let base = root.base.clone();
+    let low_priority = opts.low_priority;
     let include = !shared.only_under.is_empty();
     builder.build_parallel().run(|| {
         let shared = Arc::clone(shared);
         let base = base.clone();
         let real_of = real_of.clone();
         Box::new(move |result| {
+            if low_priority {
+                crate::priority::lower();
+            }
             if cancel.load(Ordering::Relaxed) {
                 return WalkState::Quit;
             }

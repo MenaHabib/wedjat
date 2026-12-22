@@ -7,12 +7,9 @@
 // WITHOUT ANY WARRANTY; see the LICENSE file for details.
 
 //! Text recognition (OCR). Wedjat runs the Tesseract program, which is installed separately
-//! (or shipped next to Wedjat), on pictures and on the page images of scanned PDFs.
+//! (or shipped next to Wedjat), on pictures and on the pages of scanned PDFs.
 
-mod pdf;
 pub mod process;
-
-pub use pdf::{PageImage, page_images};
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -161,23 +158,33 @@ impl Ocr {
         self.image_file(file.path())
     }
 
-    /// Recognises the page images of a PDF (the pictures scanned pages are made of), up to
-    /// `max_pages` pages. Returns the text and the number of pictures recognised.
+    /// Recognises the pages of a PDF, up to `max_pages` pages. Returns the text and the number
+    /// of pages recognised.
     pub fn pdf(&self, bytes: &[u8], max_pages: usize) -> Result<(String, usize), String> {
-        let images = std::panic::catch_unwind(|| page_images(bytes, max_pages))
-            .map_err(|_| "the PDF reader failed on this file".to_string())??;
+        let failed = |_| "the PDF reader failed on this file".to_string();
+        let document = std::panic::catch_unwind(|| wedjat_pdf::Document::open(bytes.to_vec()))
+            .map_err(failed)??;
+        let document = std::panic::AssertUnwindSafe(document);
         let mut text = String::new();
         let mut done = 0;
         let mut first_error = None;
-        for img in &images {
-            match self.image_bytes(&img.data, img.ext) {
-                Ok(t) => {
+        for page in 0..document.page_count().min(max_pages) {
+            let recognised = std::panic::catch_unwind(|| page_png(&document, page))
+                .map_err(failed)
+                .and_then(|picture| match picture? {
+                    Some(png) => self.image_bytes(&png, "png").map(Some),
+                    None => Ok(None),
+                });
+            match recognised {
+                Ok(Some(t)) => {
                     if !text.is_empty() {
                         text.push('\n');
                     }
                     text.push_str(&t);
                     done += 1;
                 }
+                // An empty page.
+                Ok(None) => {}
                 Err(e) => {
                     first_error.get_or_insert(e);
                 }
@@ -188,6 +195,36 @@ impl Ocr {
             _ => Ok((text, done)),
         }
     }
+}
+
+/// A PDF page as a grey PNG picture; `None` when there is nothing on it.
+fn page_png(document: &wedjat_pdf::Document, page: usize) -> Result<Option<Vec<u8>>, String> {
+    let Some(picture) = document.render(page, document.scan_scale(page)) else {
+        return Ok(None);
+    };
+    let grey: Vec<u8> = picture
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|p| ((u32::from(p[0]) * 77 + u32::from(p[1]) * 150 + u32::from(p[2]) * 29) >> 8) as u8)
+        .collect();
+    if grey.iter().all(|&g| g == grey[0]) {
+        if document.is_scan(page) {
+            return Err(format!(
+                "the picture on page {} could not be read",
+                page + 1
+            ));
+        }
+        return Ok(None);
+    }
+    let (w, h) = (picture.width as u32, picture.height as u32);
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::GrayImage::from_raw(w, h, grey)
+        .ok_or("the page could not be drawn")?
+        .write_to(&mut out, image::ImageFormat::Png)
+        .map_err(|e| e.to_string())?;
+    Ok(Some(out.into_inner()))
 }
 
 /// Removes the form feeds and trailing blank lines Tesseract adds.
@@ -204,9 +241,11 @@ fn tidy(text: &str) -> String {
 /// The number of pages of a PDF.
 pub fn pdf_page_count(bytes: &[u8]) -> Option<usize> {
     let run = || {
-        lopdf::Document::load_mem(bytes)
-            .ok()
-            .map(|d| d.get_pages().len())
+        Some(
+            wedjat_pdf::Document::open(bytes.to_vec())
+                .ok()?
+                .page_count(),
+        )
     };
     std::panic::catch_unwind(run).ok().flatten()
 }

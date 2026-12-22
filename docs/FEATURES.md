@@ -38,7 +38,7 @@ That is part of the release work (see [ROADMAP.md](ROADMAP.md)), like the open i
 - [x] Other types: Boolean of regular expressions, whole word, fuzzy, plain text
 - [x] Regular expressions in Perl-style syntax (look-around, back-references) or classic syntax (without them, and
       never slow)
-- [ ] Accented letters inside regular-expression character ranges (`[a-z]` finding `é`)
+- [x] Optionally accented letters inside regular-expression character ranges (`[a-z]` finding `é`)
 - [x] Multi-line regular expressions with a limit on how many lines a match may span
 - [x] File digests: MD5, SHA-1, SHA-256, SHA-512, from a list or a list file
 - [x] Optionally match the file name or path as well as the content
@@ -50,7 +50,8 @@ That is part of the release work (see [ROADMAP.md](ROADMAP.md)), like the open i
 - [x] `!path` exclusions
 - [x] `folder:NAME` (only below matching folders) and `skip:NAME` (prune matching folders)
 - [x] `@file` location lists
-- [x] Standard folders such as `<Documents>`, `<Desktop>`, `<AllDrives>` on every OS
+- [x] Standard folders such as `<Documents>`, `<Desktop>`, `<AllDrives>` on every OS; `<Mail>` for the mailboxes of mail
+      programs
 - [x] Environment variables (`%VAR%`, `${VAR}`)
 - [x] Extra location filters for a search in `wedjat-cli` (`--filter`)
 - [ ] Filters in the app that apply to every search, each switchable
@@ -70,7 +71,7 @@ That is part of the release work (see [ROADMAP.md](ROADMAP.md)), like the open i
 ## Engine
 
 - [x] Multi-threaded; configurable thread count
-- [ ] Process priority
+- [x] Lower priority for searches, so that other programs stay fast (Windows and Linux)
 - [x] Scheduling: pipelined (default), inline, or sorted by name, size, modification date or folder depth
 - [x] Counting every match can be switched off for speed
 - [x] Memory limit for matching lines on very large searches: beyond it files are still found, without their lines
@@ -85,8 +86,7 @@ That is part of the release work (see [ROADMAP.md](ROADMAP.md)), like the open i
 
 - [x] Word, Excel and PowerPoint (current and legacy formats)
 - [x] OpenDocument
-- [x] PDF
-- [ ] PDF text as exact as on the page, through pdfium
+- [x] PDF, with words and lines put together from the letters' places; Arabic and Hebrew in reading order
 - [x] RTF; HTML and XML (markup searchable, or text only)
 - [x] EPUB, MOBI, OneNote
 - [x] Image metadata (EXIF)
@@ -105,15 +105,14 @@ That is part of the release work (see [ROADMAP.md](ROADMAP.md)), like the open i
       messages and the attachments of those
 - [ ] Offline copies (OST) in the newer format of Outlook 2013 and later; older ones are read like PST
 - [x] MSG, EML and MBOX mailboxes (MBOX also recognised by its `.msf` summary file)
-- [ ] Finding mailboxes through mail-client profile folders
+- [x] Finding mailboxes in the folders of mail programs (`<Mail>` as the location)
 - [x] Attachments as child items; options for naming, a separate body-text item and stripping HTML
 
 ## OCR
 
 - [x] Text recognition in pictures (PNG, JPEG, TIFF, BMP, GIF, WebP, PNM, JPEG 2000) and scanned PDFs, with a choice
       of languages, using the Tesseract program (installed separately for now; found automatically)
-- [x] Scanned PDF pages made of JPEG, JPEG 2000, compressed or uncompressed pixels, or fax (CCITT) images
-- [ ] Scanned PDF pages stored as JBIG2 images
+- [x] Scanned PDF pages with any kind of picture, JBIG2 included: pages are drawn as they look, then recognised
 - [x] Recognition cache; skip PDFs that already contain text
 - [x] Works for pictures inside archives and mail, and in indexes
 - [ ] Ship Tesseract with the installers
@@ -155,7 +154,7 @@ That is part of the release work (see [ROADMAP.md](ROADMAP.md)), like the open i
       `xsl:import` are not resolved)
 - [x] Copy found files to a folder or a ZIP (an existing ZIP keeps its files, and new ones are added): flat or with folder structure; overwrite, number or skip duplicates;
       keep file times and the read-only flag; optionally copy the archive or mail file of entries found inside
-- [ ] Keep hidden, system and archive attributes on copies (Windows)
+- [x] Keep hidden, system and archive attributes on copies (Windows; not tried yet)
 - [x] Reports: found files, matching lines (grouped or tabular), term statistics overall and per file (counted from
       the matched text); selectable columns and headers
 - [x] Printing with preview, through the system browser

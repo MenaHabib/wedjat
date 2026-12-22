@@ -83,6 +83,7 @@ What to find
 
 How to match
       --regex <SYNTAX>         perl (default) or classic
+      --accented-ranges        [a-z] in regular expressions also finds accented letters
       --near <N>               Default NEAR distance in characters (100)
       --fuzzy <LEVEL>          close, medium (default), loose
       --multiline-max <N>      Lines a multi-line regex match may span (10)
@@ -134,6 +135,7 @@ How to match
       --index-check-all        Also search files whose words are not in the index (binary and
                                very large files)
       --threads <N>            Worker threads (default: one per CPU core)
+      --low-priority           Give way to other programs (Windows and Linux)
       --method <M>             pipelined (default), inline, sorted[:name|size|modified|depth]
 
 Output
@@ -164,6 +166,7 @@ Copying found files
       --copy-containers        Copy the archive or mail file of entries found inside them
       --no-keep-times          Do not keep file times on copies
       --keep-read-only         Keep the read-only flag on copies
+      --keep-attributes        Keep the hidden, system and archive attributes (Windows)
   -q, --quiet                  Do not print warnings
   -h, --help                   Show this help
   -V, --version                Show the version
@@ -368,6 +371,8 @@ pub fn parse(args: &[String]) -> Result<Action, String> {
             }
             "exclude-binary" => o.exclude_binary = true,
             "cr-eol" => o.cr_line_ends = true,
+            "accented-ranges" => o.accented_ranges = true,
+            "low-priority" => o.low_priority = true,
             "follow-links" => o.follow_links = true,
             "filter" => o.global_filters.push(value()?),
             "text-lists" => o.content_list_files = true,
@@ -561,6 +566,7 @@ pub fn parse(args: &[String]) -> Result<Action, String> {
             "copy-containers" => cli.copy.container_files = true,
             "no-keep-times" => cli.copy.keep_times = false,
             "keep-read-only" => cli.copy.keep_read_only = true,
+            "keep-attributes" => cli.copy.keep_attributes = true,
             "index" => cli.index = Some(value()?),
             "index-check-all" => cli.index_check_all = true,
             "stats" => cli.stats = true,

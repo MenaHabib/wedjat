@@ -15,6 +15,7 @@
 //! * [`hash::HashMatcher`] matches files by MD5/SHA digests.
 //! * [`encoding`] decodes file bytes into text.
 
+mod accents;
 pub mod encoding;
 pub mod fuzzy;
 pub mod hash;

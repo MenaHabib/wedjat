@@ -11,6 +11,7 @@
 
 mod attributes;
 mod location;
+pub mod priority;
 mod walker;
 
 pub use attributes::{AttributeFilter, Attributes, Tri, attributes_of};

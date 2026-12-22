@@ -377,6 +377,7 @@ fn prepare(criteria: &SearchCriteria, options: &SearchOptions) -> Result<Prepare
         attributes: criteria.attributes,
         resolved,
         walk: WalkOptions {
+            low_priority: options.low_priority,
             subfolders: criteria.subfolders,
             follow_links: options.follow_links,
             threads,
@@ -514,6 +515,7 @@ fn base_text_options(options: &SearchOptions) -> TextMatchOptions {
         boolean_wildcards: options.boolean_wildcards,
         whole_text: false,
         regex_syntax: options.regex_syntax,
+        accented_ranges: options.accented_ranges,
         near_distance: options.near_distance,
         fuzzy_sensitivity: options.fuzzy_sensitivity,
         multiline_max_lines: options.multiline_max_lines,
@@ -894,6 +896,9 @@ impl Worker<'_> {
 
     /// Searches or reports one item. A crash while reading a file affects only that file.
     fn perform(&self, task: Task) {
+        if self.p.walk.low_priority {
+            wedjat_walk::priority::lower();
+        }
         if let Some(job) = task.job {
             let path = job.path.clone();
             self.guarded(&path, || {
