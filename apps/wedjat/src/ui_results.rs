@@ -270,21 +270,7 @@ fn apply(app: &mut WedjatApp, ui: &Ui, actions: Vec<Action>) {
     for action in actions {
         match action {
             Action::Click { pos, toggle, range } => app.tab().click_row(pos, toggle, range),
-            Action::Open(idx) => {
-                let tab = app.tab();
-                let Some(hit) = tab.results.get(idx) else {
-                    continue;
-                };
-                let result = match &hit.source {
-                    Some(_) if hit.is_dir => Err("folders inside archives cannot be opened".into()),
-                    Some(src) => wedjat_core::extract_virtual_temp(src, &tab.containers)
-                        .and_then(|p| platform::open(&p)),
-                    None => platform::open(&hit.path),
-                };
-                if let Err(e) = result {
-                    app.notice = Some(e);
-                }
-            }
+            Action::Open(idx) => app.open_result(idx),
             Action::Reveal(idx) => {
                 let Some(hit) = app.tab().results.get(idx) else {
                     continue;
@@ -307,21 +293,7 @@ fn apply(app: &mut WedjatApp, ui: &Ui, actions: Vec<Action>) {
                     .map_or(1, |l| l.number);
                 app.edit_result(idx, line);
             }
-            Action::SaveCopy(idx) => {
-                let tab = app.tab();
-                let Some(src) = tab.results.get(idx).and_then(|h| h.source.clone()) else {
-                    continue;
-                };
-                let folder = dirs::download_dir()
-                    .or_else(dirs::home_dir)
-                    .unwrap_or_else(std::env::temp_dir);
-                app.notice = Some(
-                    match wedjat_core::save_virtual(&src, &tab.containers, &folder) {
-                        Ok(p) => format!("Saved {}", p.display()),
-                        Err(e) => e,
-                    },
-                );
-            }
+            Action::SaveCopy(idx) => app.save_result(idx),
             Action::CopyPaths => app.copy_selected(&ctx, false),
             Action::CopyNames => app.copy_selected(&ctx, true),
             Action::ShowInViewer(pos) => {

@@ -13,8 +13,12 @@ use crate::form::CriteriaForm;
 use crate::viewer::Viewer;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use wedjat_core::{FileHit, Highlighter, Message, Search, SearchEvent, Stats};
+use wedjat_core::{FileHit, Highlighter, Message, MessageLevel, Search, SearchEvent, Stats};
+use wedjat_index::IndexEntry;
 
 /// Tabs of the detail pane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,17 +32,66 @@ pub enum DetailTab {
 /// How many earlier searches each tab keeps for Back and Forward.
 pub const MAX_STEPS: usize = 10;
 
+/// Older steps are forgotten when the kept results need more memory than this.
+const MAX_STEP_BYTES: usize = 512 * 1024 * 1024;
+
 /// A finished search: its criteria, results and messages. Kept for Back/Forward and saved in
 /// tab and workspace files.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Snapshot {
     pub form: CriteriaForm,
-    pub results: Vec<FileHit>,
+    pub results: Vec<Arc<FileHit>>,
     pub messages: Vec<Message>,
     pub stats: Option<Stats>,
     /// Set when this search was run within the results of the one before it.
     pub refined: bool,
+}
+
+impl Snapshot {
+    /// About how much memory the results take.
+    fn weight(&self) -> usize {
+        self.results
+            .iter()
+            .map(|h| {
+                let lines: usize = h
+                    .lines
+                    .iter()
+                    .map(|l| {
+                        let around = l.before.iter().chain(&l.after);
+                        100 + l.text.len() + around.map(|s| 24 + s.len()).sum::<usize>()
+                    })
+                    .sum();
+                300 + 3 * h.path.as_os_str().len() + lines
+            })
+            .sum()
+    }
+}
+
+/// Where a search takes its files from.
+enum Source {
+    Locations,
+    /// Earlier results.
+    Within(Vec<PathBuf>),
+    /// An index or a group of them.
+    Index {
+        name: String,
+        entries: Vec<IndexEntry>,
+    },
+}
+
+/// A file being read for the viewer.
+struct Loading {
+    path: PathBuf,
+    /// Set when another file is wanted.
+    stop: Arc<AtomicBool>,
+    viewer: Receiver<Viewer>,
+}
+
+impl Drop for Loading {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
 }
 
 pub struct SearchTab {
@@ -50,8 +103,8 @@ pub struct SearchTab {
     pub refined: bool,
     /// The index that supplied the candidates of the current search, if any.
     pub via_index: Option<String>,
-    /// Document settings used instead of the form's for the next start.
-    documents_override: Option<wedjat_core::DocumentOptions>,
+    /// Filled in when an indexed search has found out which document settings it uses.
+    index_documents: Option<Arc<Mutex<Option<wedjat_core::DocumentOptions>>>>,
     /// Term index (for term colours) of each span of each matching line, by (result, line).
     pub term_cache: HashMap<(usize, u64), Vec<u8>>,
     /// Colour source code in the viewer (from the settings).
@@ -60,7 +113,7 @@ pub struct SearchTab {
     pub found_alerted: bool,
     pub title: String,
     search: Option<Search>,
-    pub results: Vec<FileHit>,
+    pub results: Vec<Arc<FileHit>>,
     pub messages: Vec<Message>,
     pub stats: Option<Stats>,
     pub error: Option<String>,
@@ -78,9 +131,10 @@ pub struct SearchTab {
     anchor: Option<usize>,
     pub detail: DetailTab,
     pub viewer: Option<Viewer>,
+    loading: Option<Loading>,
     /// Matching lines whose surrounding lines are expanded: (result index, line number).
     pub expanded: HashSet<(usize, u64)>,
-    highlighter: Option<Highlighter>,
+    highlighter: Option<Arc<Highlighter>>,
     /// Search locations (absolute), used to show folders relative to them.
     bases: Vec<std::path::PathBuf>,
     /// Document settings of the last search, so the viewer reads files the same way.
@@ -99,7 +153,7 @@ impl SearchTab {
             forward: Vec::new(),
             refined: false,
             via_index: None,
-            documents_override: None,
+            index_documents: None,
             term_cache: HashMap::new(),
             syntax_colouring: true,
             found_alerted: false,
@@ -120,6 +174,7 @@ impl SearchTab {
             anchor: None,
             detail: DetailTab::Matches,
             viewer: None,
+            loading: None,
             expanded: HashSet::new(),
             highlighter: None,
             bases: Vec::new(),
@@ -134,35 +189,27 @@ impl SearchTab {
 
     /// Starts a new search with the current criteria, replacing previous results.
     pub fn start(&mut self) {
-        self.start_with(None);
+        self.start_with(Source::Locations);
+    }
+
+    /// Searches the files that an index (or a group of them) finds.
+    pub fn start_indexed(&mut self, name: &str, entries: Vec<IndexEntry>) {
+        self.start_with(Source::Index {
+            name: name.to_string(),
+            entries,
+        });
     }
 
     /// Searches again within the given earlier results (all of them or the selected ones).
-    /// Searches the candidates an index found (the results are those of a normal search).
-    /// `documents` replaces the form's document settings (an index that recognises text
-    /// in pictures has its candidates checked the same way).
-    pub fn start_indexed(
-        &mut self,
-        paths: Vec<PathBuf>,
-        index: &str,
-        documents: Option<wedjat_core::DocumentOptions>,
-    ) {
-        self.documents_override = documents;
-        self.start_with(Some(paths));
-        self.documents_override = None;
-        self.refined = false;
-        self.via_index = Some(index.to_string());
-    }
-
     pub fn start_within(&mut self, paths: Vec<PathBuf>) {
         if paths.is_empty() {
             self.error = Some("there are no results to search within".into());
             return;
         }
-        self.start_with(Some(paths));
+        self.start_with(Source::Within(paths));
     }
 
-    fn start_with(&mut self, restrict: Option<Vec<PathBuf>>) {
+    fn start_with(&mut self, source: Source) {
         self.stop();
         let (criteria, mut options) = match self.form.build() {
             Ok(x) => x,
@@ -171,15 +218,10 @@ impl SearchTab {
                 return;
             }
         };
-        if let Some(d) = self.documents_override.clone() {
-            options.documents = d;
-        }
         if let Some(done) = self.snapshot() {
             self.back.push(done);
-            if self.back.len() > MAX_STEPS {
-                self.back.remove(0);
-            }
             self.forward.clear();
+            self.trim_steps();
         }
         self.search = None;
         self.found_alerted = false;
@@ -188,14 +230,57 @@ impl SearchTab {
         self.messages.clear();
         self.stats = None;
         self.reset_view();
-        self.refined = restrict.is_some();
+        self.refined = matches!(source, Source::Within(_));
         self.via_index = None;
+        self.index_documents = None;
         self.apply_form_state(&criteria, &options);
-        options.restrict_to = restrict;
-        match wedjat_core::start(criteria, options) {
+        let started = match source {
+            Source::Locations => wedjat_core::start(criteria, options),
+            Source::Within(paths) => {
+                options.restrict_to = Some(paths);
+                wedjat_core::start(criteria, options)
+            }
+            Source::Index { name, entries } => {
+                self.via_index = Some(name);
+                let documents = Arc::new(Mutex::new(None));
+                self.index_documents = Some(documents.clone());
+                wedjat_index::start_search(
+                    entries,
+                    criteria,
+                    options,
+                    self.form.index_check_all,
+                    Some(Box::new(move |o| {
+                        if let Ok(mut d) = documents.lock() {
+                            *d = Some(o.documents.clone());
+                        }
+                    })),
+                )
+            }
+        };
+        match started {
             Ok(s) => self.search = Some(s),
             Err(e) => self.error = Some(e),
         }
+    }
+
+    /// Forgets the oldest steps when there are too many, or they need too much memory.
+    fn trim_steps(&mut self) {
+        while self.back.len() > MAX_STEPS {
+            self.back.remove(0);
+        }
+        let mut total = 0;
+        // The newest step is always kept.
+        let keep = self
+            .back
+            .iter()
+            .rev()
+            .enumerate()
+            .take_while(|(i, s)| {
+                total += s.weight();
+                *i == 0 || total <= MAX_STEP_BYTES
+            })
+            .count();
+        self.back.drain(..self.back.len() - keep);
     }
 
     /// Clears the selection, viewer and view caches before showing other results.
@@ -203,7 +288,7 @@ impl SearchTab {
         self.view.clear();
         self.selection.clear();
         self.anchor = None;
-        self.viewer = None;
+        self.forget_viewer();
         self.expanded.clear();
         self.term_cache.clear();
         self.title = self.form.title();
@@ -216,7 +301,7 @@ impl SearchTab {
         criteria: &wedjat_core::SearchCriteria,
         options: &wedjat_core::SearchOptions,
     ) {
-        self.highlighter = Highlighter::new(criteria, options).ok();
+        self.highlighter = Highlighter::new(criteria, options).ok().map(Arc::new);
         self.documents = options.documents.clone();
         self.containers = options.containers.clone();
         let cwd = std::env::current_dir().unwrap_or_default();
@@ -335,11 +420,31 @@ impl SearchTab {
         let deadline = Instant::now() + Duration::from_millis(8);
         let mut changed = false;
         let mut finished = None;
-        while let Ok(event) = search.events().try_recv() {
+        if let Some(d) = self
+            .index_documents
+            .as_ref()
+            .and_then(|d| d.lock().ok()?.take())
+        {
+            self.documents = d;
+        }
+        loop {
+            let event = match search.events().try_recv() {
+                Ok(event) => event,
+                Err(e) if e.is_empty() => break,
+                Err(_) => {
+                    // The search ended without saying so.
+                    self.messages.push(Message {
+                        level: MessageLevel::Error,
+                        path: None,
+                        text: "the search stopped unexpectedly; results may be missing".into(),
+                    });
+                    SearchEvent::Finished(search.stats())
+                }
+            };
             changed = true;
             match event {
                 SearchEvent::Found(hit) => {
-                    self.results.push(*hit);
+                    self.results.push(Arc::from(hit));
                     self.view_dirty = true;
                 }
                 SearchEvent::Message(m) => self.messages.push(m),
@@ -489,12 +594,28 @@ impl SearchTab {
     }
 
     /// Selected results in display order.
-    pub fn selected(&self) -> Vec<&FileHit> {
+    pub fn selected(&self) -> Vec<Arc<FileHit>> {
         self.view
             .iter()
             .filter(|i| self.selection.contains(i))
-            .map(|&i| &self.results[i])
+            .map(|&i| self.results[i].clone())
             .collect()
+    }
+
+    /// Results as shown, in display order.
+    pub fn shown(&self) -> Vec<Arc<FileHit>> {
+        self.view.iter().map(|&i| self.results[i].clone()).collect()
+    }
+
+    /// How many selected results are shown.
+    pub fn selected_count(&self) -> usize {
+        if self.view.len() == self.results.len() || self.selection.is_empty() {
+            return self.selection.len();
+        }
+        self.view
+            .iter()
+            .filter(|i| self.selection.contains(i))
+            .count()
     }
 
     /// The first selected result, in display order.
@@ -502,7 +623,16 @@ impl SearchTab {
         self.view
             .iter()
             .find(|i| self.selection.contains(i))
-            .map(|&i| &self.results[i])
+            .map(|&i| &*self.results[i])
+    }
+
+    pub fn is_loading(&self) -> bool {
+        self.loading.is_some()
+    }
+
+    pub fn forget_viewer(&mut self) {
+        self.viewer = None;
+        self.loading = None;
     }
 
     /// Loads the focused file into the viewer if the viewer is showing another file.
@@ -510,29 +640,60 @@ impl SearchTab {
         if self.detail != DetailTab::Viewer {
             return;
         }
-        let Some(hit) = self.focused() else {
-            self.viewer = None;
+        if let Some(l) = &self.loading {
+            match l.viewer.try_recv() {
+                Ok(v) => self.viewer = Some(v),
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => {
+                    self.viewer = Some(Viewer::failed(
+                        l.path.clone(),
+                        "This file could not be shown (reading it stopped unexpectedly).",
+                    ));
+                }
+            }
+            if self.viewer.is_some() {
+                self.loading = None;
+            }
+        }
+        let Some(hit) = self.focused().filter(|h| !h.is_dir) else {
+            self.forget_viewer();
             return;
         };
-        if hit.is_dir {
-            self.viewer = None;
-            return;
-        }
-        if self.viewer.as_ref().is_some_and(|v| v.path == hit.path) {
+        if self.viewer.as_ref().is_some_and(|v| v.path == hit.path)
+            || self.loading.as_ref().is_some_and(|l| l.path == hit.path)
+        {
             return;
         }
         let path = hit.path.clone();
         let source = hit.source.clone();
         let size = hit.size;
-        self.viewer = Some(Viewer::load(
-            path,
-            source.as_ref(),
-            size,
-            self.highlighter.as_ref(),
-            &self.documents,
-            &self.containers,
-            self.syntax_colouring,
-        ));
+        let (tx, viewer) = channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        self.viewer = None;
+        self.loading = Some(Loading {
+            path: path.clone(),
+            stop: stop.clone(),
+            viewer,
+        });
+        let highlighter = self.highlighter.clone();
+        let (documents, containers) = (self.documents.clone(), self.containers.clone());
+        let syntax = self.syntax_colouring;
+        std::thread::spawn(move || {
+            // Moving quickly through the results doesn't read every file passed.
+            std::thread::sleep(Duration::from_millis(60));
+            if stop.load(Ordering::Relaxed) {
+                return;
+            }
+            let _ = tx.send(Viewer::load(
+                path,
+                source.as_ref(),
+                size,
+                highlighter.as_deref(),
+                &documents,
+                &containers,
+                syntax,
+            ));
+        });
     }
 }
 
@@ -562,7 +723,7 @@ mod tests {
 
     fn tab_with(names: &[(&str, u64)]) -> SearchTab {
         let mut t = SearchTab::new(CriteriaForm::default());
-        t.results = names.iter().map(|(n, s)| hit(n, *s)).collect();
+        t.results = names.iter().map(|(n, s)| Arc::new(hit(n, *s))).collect();
         t.view_dirty = true;
         t.refresh_view();
         t

@@ -55,6 +55,8 @@ pub struct CriteriaForm {
     pub containers: ContainerOptions,
     /// Index or index group used to find candidate files (empty = none).
     pub index: String,
+    /// Also search files whose words are not in the index.
+    pub index_check_all: bool,
     /// Lua filter script and its parameter (empty = none).
     pub script_code: String,
     pub script_param: String,
@@ -101,6 +103,7 @@ impl Default for CriteriaForm {
             documents: DocumentOptions::default(),
             containers: ContainerOptions::default(),
             index: String::new(),
+            index_check_all: false,
             script_code: String::new(),
             script_param: String::new(),
         }
@@ -166,6 +169,45 @@ impl CriteriaForm {
         self.size_min = other.size_min.clone();
         self.size_max = other.size_max.clone();
         self.attributes = other.attributes;
+    }
+
+    /// The programs and scripts that a search with this form would run.
+    pub fn programs(&self) -> Vec<String> {
+        let d = &self.documents;
+        let mut found: Vec<String> = d
+            .converters
+            .iter()
+            .map(|c| {
+                format!(
+                    "for {} files, the program: {}",
+                    c.extensions.join(", "),
+                    c.command
+                )
+            })
+            .collect();
+        if let Some(t) = &d.ocr.tesseract {
+            found.push(format!("to recognise text, the program: {}", t.display()));
+        }
+        if !self.script_code.trim().is_empty() {
+            found.push(format!("a filter script:\n{}", self.script_code.trim()));
+        }
+        found
+    }
+
+    /// Takes out everything named by [`CriteriaForm::programs`].
+    pub fn clear_programs(&mut self) {
+        self.documents.converters.clear();
+        self.documents.ocr.tesseract = None;
+        self.script_code.clear();
+        self.script_param.clear();
+    }
+
+    /// Takes out settings of a file that only make sense on the computer it was saved on.
+    pub fn clear_local(&mut self) {
+        let standard = DocumentOptions::default();
+        self.documents.cache_dir = None;
+        self.documents.cache_expiry_days = standard.cache_expiry_days;
+        self.documents.cache_max_text_bytes = standard.cache_max_text_bytes;
     }
 
     /// A short label for the tab strip.
@@ -340,6 +382,18 @@ mod tests {
             ..CriteriaForm::default()
         };
         assert_eq!(f.title(), "a very long content expr…");
+        assert!(f.programs().is_empty());
+        let mut f = CriteriaForm {
+            script_code: "x()".into(),
+            ..f
+        };
+        f.documents
+            .converters
+            .push(wedjat_core::Converter::default());
+        f.documents.ocr.tesseract = Some("/tmp/t".into());
+        assert_eq!(f.programs().len(), 3);
+        f.clear_programs();
+        assert!(f.programs().is_empty());
         assert_eq!(CriteriaForm::default().title(), "New search");
         assert!(date_preview("tomorrow-ish").unwrap().is_err());
         assert!(date_preview("").is_none());

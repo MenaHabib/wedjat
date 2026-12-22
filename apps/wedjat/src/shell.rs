@@ -45,8 +45,9 @@ mod imp {
         let exe = exe()?.display().to_string();
         let c = classes()?;
         for (key, arg) in [
-            ("Directory\\shell\\Wedjat", "%1"),
-            ("Directory\\Background\\shell\\Wedjat", "%V"),
+            ("Directory\\shell\\Wedjat", "\"%1\""),
+            ("Directory\\Background\\shell\\Wedjat", "\"%V\""),
+            // A drive is given as C:\, and a quote after that would count as escaped.
             ("Drive\\shell\\Wedjat", "%1"),
         ] {
             let (k, _) = c.create_subkey(key).map_err(|e| e.to_string())?;
@@ -54,7 +55,7 @@ mod imp {
             k.set_value("Icon", &format!("\"{exe}\""))
                 .map_err(|e| e.to_string())?;
             let (cmd, _) = k.create_subkey("command").map_err(|e| e.to_string())?;
-            cmd.set_value("", &format!("\"{exe}\" \"{arg}\""))
+            cmd.set_value("", &format!("\"{exe}\" {arg}"))
                 .map_err(|e| e.to_string())?;
         }
         for (ext, prog_id, label) in KINDS {
@@ -152,6 +153,30 @@ mod imp {
         Ok(())
     }
 
+    /// A program path for the `Exec` line of a desktop entry.
+    pub(super) fn exec_word(path: &str) -> String {
+        let mut s = String::from("\"");
+        for c in path.chars() {
+            match c {
+                // Escaped once for the quoted word, and once more for the entry's value.
+                '\\' => s.push_str("\\\\\\\\"),
+                '"' | '`' | '$' => {
+                    s.push_str("\\\\");
+                    s.push(c);
+                }
+                '%' => s.push_str("%%"),
+                c => s.push(c),
+            }
+        }
+        s.push('"');
+        s
+    }
+
+    /// A word for a shell script.
+    pub(super) fn shell_word(text: &str) -> String {
+        format!("'{}'", text.replace('\'', "'\\''"))
+    }
+
     fn refresh() {
         let d = data_home();
         let _ = std::process::Command::new("update-mime-database")
@@ -163,12 +188,16 @@ mod imp {
     }
 
     pub fn install() -> Result<String, String> {
-        let exe = exe()?.display().to_string();
+        let program = exe()?.display().to_string();
+        if program.chars().any(char::is_control) {
+            return Err("the path of the Wedjat program contains control characters".into());
+        }
+        let exe = exec_word(&program);
         let f = files();
         write(
             &f[0],
             &format!(
-                "[Desktop Entry]\nType=Application\nName=Wedjat\nComment=Find files by name and content\nExec=\"{exe}\" --open %f\nIcon=system-search\nTerminal=false\nCategories=Utility;FileTools;\nMimeType=application/x-wedjat-search;application/x-wedjat-tab;application/x-wedjat-workspace;\n"
+                "[Desktop Entry]\nType=Application\nName=Wedjat\nComment=Find files by name and content\nExec={exe} --open %f\nIcon=system-search\nTerminal=false\nCategories=Utility;FileTools;\nMimeType=application/x-wedjat-search;application/x-wedjat-tab;application/x-wedjat-workspace;\n"
             ),
             false,
         )?;
@@ -186,21 +215,32 @@ mod imp {
         write(
             &f[2],
             &format!(
-                "[Desktop Entry]\nType=Service\nMimeType=inode/directory;\nActions=wedjatSearch;\n\n[Desktop Action wedjatSearch]\nName={MENU_LABEL}\nIcon=system-search\nExec=\"{exe}\" %f\n"
+                "[Desktop Entry]\nType=Service\nMimeType=inode/directory;\nActions=wedjatSearch;\n\n[Desktop Action wedjatSearch]\nName={MENU_LABEL}\nIcon=system-search\nExec={exe} %f\n"
             ),
             true,
         )?;
         write(
             &f[3],
             &format!(
-                "[Nemo Action]\nName={MENU_LABEL}\nComment=Search this folder with Wedjat\nExec=\"{exe}\" %F\nIcon-Name=system-search\nSelection=any\nExtensions=dir;\n"
+                "[Nemo Action]\nName={MENU_LABEL}\nComment=Search this folder with Wedjat\nExec={exe} %F\nIcon-Name=system-search\nSelection=any\nExtensions=dir;\n"
             ),
             false,
         )?;
         write(
             &f[4],
             &format!(
-                "#!/bin/sh\n# Search the selected folders (or the current one) with Wedjat.\nif [ -n \"$NAUTILUS_SCRIPT_SELECTED_FILE_PATHS\" ]; then\n  printf '%s\\n' \"$NAUTILUS_SCRIPT_SELECTED_FILE_PATHS\" | while IFS= read -r p; do [ -n \"$p\" ] && exec \"{exe}\" \"$p\"; done\nelse\n  exec \"{exe}\" \"$(pwd)\"\nfi\n"
+                "#!/bin/sh
+# Search the selected folders (or the current one) with Wedjat.
+set --
+while IFS= read -r p; do
+  if [ -n \"$p\" ]; then set -- \"$@\" \"$p\"; fi
+done <<WEDJAT_END
+$NAUTILUS_SCRIPT_SELECTED_FILE_PATHS
+WEDJAT_END
+if [ $# -eq 0 ]; then set -- \"$PWD\"; fi
+exec {} \"$@\"
+",
+                shell_word(&program)
             ),
             true,
         )?;
@@ -234,4 +274,16 @@ pub fn uninstall() -> Result<String, String> {
 /// Whether they are installed.
 pub fn installed() -> bool {
     imp::installed()
+}
+
+#[cfg(all(test, not(any(windows, target_os = "macos"))))]
+mod tests {
+    use super::imp::{exec_word, shell_word};
+
+    #[test]
+    fn program_paths_are_escaped() {
+        assert_eq!(exec_word("/opt/a b/x"), "\"/opt/a b/x\"");
+        assert_eq!(exec_word("/o/$(x)%"), "\"/o/\\\\$(x)%%\"");
+        assert_eq!(shell_word("a'b"), "'a'\\''b'");
+    }
 }

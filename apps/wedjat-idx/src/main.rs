@@ -12,7 +12,8 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
-use wedjat_core::{ExprType, SearchCriteria, SearchEvent, SearchOptions};
+use wedjat_core::{ExprType, MessageLevel, SearchCriteria, SearchEvent, SearchOptions};
+use wedjat_index::watch::Change;
 use wedjat_index::{
     Group, IndexDef, IndexEntry, PathMap, Registry, UpdateMode, UpdateSummary, WedjatIndex,
 };
@@ -47,6 +48,7 @@ Commands
       --in <LOCATIONS>      Search only these locations (default: the index's)
       --type <T>            boolean (default), word, plain
   -l, --lines               Also print matching lines
+      --check-all           Also search files whose words are not in the index
       --quick               Ranked results straight from the index, without checking files
   watch NAME                Keep an index up to date until stopped (Ctrl+C)
 
@@ -56,8 +58,14 @@ Options
 ";
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    match run(&args) {
+    let args = std::env::args_os()
+        .skip(1)
+        .map(|a| {
+            a.into_string()
+                .map_err(|a| format!("this argument is not valid Unicode text: {}", a.display()))
+        })
+        .collect::<Result<Vec<String>, String>>();
+    match args.and_then(|a| run(&a)) {
         Ok(code) => code,
         Err(e) => {
             eprintln!("wedjat-idx: {e}");
@@ -74,6 +82,60 @@ struct Args {
 const WITH_VALUE: &[&str] = &[
     "dir", "names", "max-size", "map", "name", "in", "type", "ocr-lang",
 ];
+
+/// The commands with the most arguments each takes (itself included) and its options.
+const COMMANDS: &[(&str, usize, &[&str])] = &[
+    (
+        "create",
+        3,
+        &[
+            "dir",
+            "names",
+            "names-only",
+            "store-text",
+            "max-size",
+            "no-archives",
+            "no-email",
+            "ocr",
+            "ocr-lang",
+            "no-update",
+        ],
+    ),
+    ("update", 2, &["rebuild"]),
+    ("recreate", 2, &[]),
+    ("list", 1, &[]),
+    ("info", 2, &[]),
+    ("addref", 3, &["map"]),
+    ("remove", 2, &[]),
+    ("delete", 2, &[]),
+    ("group", usize::MAX, &[]),
+    (
+        "search",
+        3,
+        &["name", "in", "type", "lines", "check-all", "quick"],
+    ),
+    ("watch", 2, &[]),
+];
+
+/// Refuses what would otherwise be ignored without a word.
+fn check(a: &Args) -> Result<(), String> {
+    let command = a.arg(0, "command")?;
+    let Some((_, most, options)) = COMMANDS.iter().find(|(c, ..)| *c == command) else {
+        return Err(format!("unknown command '{command}' (see --help)"));
+    };
+    if let Some((name, _)) = a.flags.iter().find(|(n, _)| !options.contains(&n.as_str())) {
+        return Err(format!("'{command}' has no option --{name} (see --help)"));
+    }
+    if let Some(extra) = a.positional.get(*most) {
+        let hint = if command == "create" {
+            "; put several locations in one argument, separated by ';'"
+        } else {
+            ""
+        };
+        return Err(format!("unexpected argument '{extra}'{hint} (see --help)"));
+    }
+    Ok(())
+}
 
 fn parse(args: &[String]) -> Result<Args, String> {
     let mut a = Args {
@@ -148,8 +210,9 @@ fn run(raw: &[String]) -> Result<ExitCode, String> {
         println!("{}", wedjat_core::banner());
         return Ok(ExitCode::SUCCESS);
     }
+    check(&a)?;
     let reg_path = Registry::default_path();
-    let mut reg = Registry::load(&reg_path)?;
+    let reg = Registry::load(&reg_path)?;
     let command = a.arg(0, "command")?;
     match command {
         "create" => {
@@ -157,7 +220,8 @@ fn run(raw: &[String]) -> Result<ExitCode, String> {
             let locations = a.arg(2, "locations")?.to_string();
             let dir = a
                 .value("dir")
-                .map(PathBuf::from)
+                .map(absolute)
+                .transpose()?
                 .unwrap_or_else(|| Registry::default_index_dir(&name));
             let mut def = IndexDef {
                 name: name.clone(),
@@ -183,13 +247,14 @@ fn run(raw: &[String]) -> Result<ExitCode, String> {
                     .map(str::to_string)
                     .collect();
             }
-            reg.add(IndexEntry {
-                name: name.clone(),
-                dir: dir.clone(),
-                ..IndexEntry::default()
+            let (mut ix, _) = Registry::update(&reg_path, |r| {
+                r.add(IndexEntry {
+                    name: name.clone(),
+                    dir: dir.clone(),
+                    ..IndexEntry::default()
+                })?;
+                WedjatIndex::create(&dir, def)
             })?;
-            let mut ix = WedjatIndex::create(&dir, def)?;
-            reg.save(&reg_path)?;
             println!("created index '{name}' in {}", dir.display());
             if !a.has("no-update") {
                 let s = update(&mut ix, UpdateMode::Incremental)?;
@@ -234,6 +299,11 @@ fn run(raw: &[String]) -> Result<ExitCode, String> {
                             if e.reference { "  (reference)" } else { "" },
                             e.dir.display()
                         );
+                        if let Some(p) = ix.problem() {
+                            println!("{:<16} {p}", "");
+                        } else if ix.needs_rebuild() || st.incomplete {
+                            println!("{:<16} needs an update: wedjat-idx update {}", "", e.name);
+                        }
                     }
                     Err(err) => println!("{:<16} unavailable: {err}", e.name),
                 }
@@ -281,6 +351,16 @@ fn run(raw: &[String]) -> Result<ExitCode, String> {
             if let Some(err) = st.last_error {
                 println!("first problem: {err}");
             }
+            if let Some(p) = ix.problem() {
+                println!("state:       {p}");
+            } else if st.incomplete {
+                println!("state:       the last update did not finish; run update again");
+            } else if ix.needs_rebuild() {
+                println!("state:       the settings were changed; run update");
+            }
+            if st.ocr_missing {
+                println!("OCR:         Tesseract was not found; pictures were not read");
+            }
             if e.reference {
                 println!("reference:   yes (updated elsewhere)");
                 for m in &e.path_map {
@@ -290,7 +370,7 @@ fn run(raw: &[String]) -> Result<ExitCode, String> {
         }
         "addref" => {
             let name = a.arg(1, "index name")?.to_string();
-            let dir = PathBuf::from(a.arg(2, "index folder")?);
+            let dir = absolute(a.arg(2, "index folder")?)?;
             WedjatIndex::open(&dir)?;
             let path_map = a
                 .values("map")
@@ -304,30 +384,30 @@ fn run(raw: &[String]) -> Result<ExitCode, String> {
                         .ok_or(format!("--map needs FROM=TO, got '{m}'"))
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            reg.add(IndexEntry {
-                name: name.clone(),
-                dir,
-                reference: true,
-                path_map,
+            Registry::update(&reg_path, |r| {
+                r.add(IndexEntry {
+                    name: name.clone(),
+                    dir,
+                    reference: true,
+                    path_map,
+                })
             })?;
-            reg.save(&reg_path)?;
             println!("added reference '{name}'");
         }
         "remove" => {
             let name = a.arg(1, "index or group name")?;
-            if reg.remove(name).is_some() {
-                println!("forgot index '{name}' (its files were kept)");
-            } else if let Some(pos) = reg
-                .groups
-                .iter()
-                .position(|g| g.name.eq_ignore_ascii_case(name))
-            {
-                reg.groups.remove(pos);
-                println!("removed group '{name}'");
-            } else {
-                return Err(format!("no index or group named '{name}'"));
-            }
-            reg.save(&reg_path)?;
+            let (what, _) = Registry::update(&reg_path, |r| {
+                if r.remove(name).is_some() {
+                    return Ok(format!("forgot index '{name}' (its files were kept)"));
+                }
+                let before = r.groups.len();
+                r.groups.retain(|g| !g.name.eq_ignore_ascii_case(name));
+                if r.groups.len() == before {
+                    return Err(format!("no index or group named '{name}'"));
+                }
+                Ok(format!("removed group '{name}'"))
+            })?;
+            println!("{what}");
         }
         "delete" => {
             let name = a.arg(1, "index name")?;
@@ -338,8 +418,10 @@ fn run(raw: &[String]) -> Result<ExitCode, String> {
                 ));
             }
             wedjat_index::delete_index_files(&e.dir)?;
-            reg.remove(name);
-            reg.save(&reg_path)?;
+            Registry::update(&reg_path, |r| {
+                r.remove(name);
+                Ok(())
+            })?;
             println!("deleted index '{name}'");
         }
         "group" => {
@@ -348,18 +430,20 @@ fn run(raw: &[String]) -> Result<ExitCode, String> {
             if members.is_empty() {
                 return Err("a group needs at least one index".into());
             }
-            for m in &members {
-                reg.find(m).ok_or(format!("no index named '{m}'"))?;
-            }
-            if reg.find(&name).is_some() {
-                return Err(format!("the name '{name}' is used by an index"));
-            }
-            reg.groups.retain(|g| !g.name.eq_ignore_ascii_case(&name));
-            reg.groups.push(Group {
-                name: name.clone(),
-                members,
-            });
-            reg.save(&reg_path)?;
+            Registry::update(&reg_path, |r| {
+                for m in &members {
+                    r.find(m).ok_or(format!("no index named '{m}'"))?;
+                }
+                if r.find(&name).is_some() {
+                    return Err(format!("the name '{name}' is used by an index"));
+                }
+                r.groups.retain(|g| !g.name.eq_ignore_ascii_case(&name));
+                r.groups.push(Group {
+                    name: name.clone(),
+                    members,
+                });
+                Ok(())
+            })?;
             println!("saved group '{name}'");
         }
         "search" => return search(&reg, &a),
@@ -372,27 +456,34 @@ fn run(raw: &[String]) -> Result<ExitCode, String> {
                 return Err("references are updated by the computer that keeps the index".into());
             }
             let mut ix = WedjatIndex::open(&e.dir)?;
-            let s = update(&mut ix, UpdateMode::Incremental)?;
-            print_summary(&e.name, &s);
-            let (tx, rx) = std::sync::mpsc::channel::<Vec<PathBuf>>();
+            // Watch first, so that nothing changed during the update is missed.
+            let (tx, rx) = std::sync::mpsc::channel::<Change>();
             let roots = wedjat_index::watch::roots_of(&ix)?;
             let _w = wedjat_index::watch::watch(
                 &roots,
-                move |paths| {
-                    let _ = tx.send(paths);
+                vec![e.dir.clone()],
+                move |change| {
+                    let _ = tx.send(change);
                 },
                 |err| eprintln!("wedjat-idx: watcher: {err}"),
             )?;
+            let s = update(&mut ix, UpdateMode::Incremental)?;
+            print_summary(&e.name, &s);
             println!("watching {} folder(s); press Ctrl+C to stop", roots.len());
-            for paths in rx {
-                match ix.update_paths(&paths) {
-                    Ok(s) => println!(
-                        "{} change(s): {} updated, {} removed",
-                        paths.len(),
-                        s.updated,
-                        s.removed
-                    ),
-                    Err(err) => eprintln!("wedjat-idx: {err}"),
+            for change in rx {
+                match change {
+                    Change::Paths(paths) => match ix.update_paths(&paths) {
+                        Ok(s) if s.added + s.updated + s.removed == 0 => {}
+                        Ok(s) => println!(
+                            "{} added, {} updated, {} removed",
+                            s.added, s.updated, s.removed
+                        ),
+                        Err(err) => eprintln!("wedjat-idx: {err}"),
+                    },
+                    Change::Everything => match update(&mut ix, UpdateMode::Incremental) {
+                        Ok(s) => print_summary(&e.name, &s),
+                        Err(err) => eprintln!("wedjat-idx: {err}"),
+                    },
                 }
             }
         }
@@ -439,20 +530,14 @@ fn search(reg: &Registry, a: &Args) -> Result<ExitCode, String> {
         },
         ..SearchCriteria::default()
     };
-    let mut options = SearchOptions {
+    let options = SearchOptions {
         context_lines: 0,
         ..SearchOptions::default()
     };
-    let (candidates, problems) =
-        wedjat_index::query::candidates_from(&entries, &criteria, &options);
-    for p in problems {
-        eprintln!("wedjat-idx: {p}");
-    }
-    wedjat_index::query::options_for(&entries, &mut options);
-    options.restrict_to = Some(candidates);
-    let search = wedjat_core::start(criteria, options)?;
+    let search = wedjat_index::start_search(entries, criteria, options, a.has("check-all"), None)?;
     let lines = a.has("lines");
     let mut found = 0u64;
+    let mut failed = false;
     for event in search.events().iter() {
         match event {
             SearchEvent::Found(hit) => {
@@ -465,12 +550,19 @@ fn search(reg: &Registry, a: &Args) -> Result<ExitCode, String> {
                 }
             }
             SearchEvent::Message(m) => {
-                if m.level == wedjat_core::MessageLevel::Error {
-                    eprintln!("wedjat-idx: {}", m.text);
+                if m.level != MessageLevel::Info {
+                    match &m.path {
+                        Some(p) => eprintln!("wedjat-idx: {}: {}", p.display(), m.text),
+                        None => eprintln!("wedjat-idx: {}", m.text),
+                    }
                 }
+                failed |= m.level == MessageLevel::Error && m.path.is_none();
             }
             SearchEvent::Finished(_) => break,
         }
+    }
+    if failed && found == 0 {
+        return Ok(ExitCode::from(2));
     }
     Ok(if found > 0 {
         ExitCode::SUCCESS
@@ -501,12 +593,13 @@ fn update(ix: &mut WedjatIndex, mode: UpdateMode) -> Result<UpdateSummary, Strin
 
 fn print_summary(name: &str, s: &UpdateSummary) {
     println!(
-        "{name}: {} added, {} updated, {} removed, {} unchanged{} in {:.1} s",
+        "{name}: {} added, {} updated, {} removed, {} unchanged{}{} in {:.1} s",
         s.added,
         s.updated,
         s.removed,
         s.unchanged,
         if s.rebuilt { " (rebuilt)" } else { "" },
+        if s.cancelled { " (stopped)" } else { "" },
         s.elapsed.as_secs_f64()
     );
     if !s.errors.is_empty() {
@@ -519,24 +612,15 @@ fn print_summary(name: &str, s: &UpdateSummary) {
     }
 }
 
-/// Makes plain relative locations absolute, so the index works from any folder.
+/// A folder given on the command line, independent of the folder it was given in.
+fn absolute(dir: &str) -> Result<PathBuf, String> {
+    std::path::absolute(dir).map_err(|e| format!("{dir}: {e}"))
+}
+
+/// Makes relative locations absolute, so the index works from any folder.
 fn absolute_locations(locations: &str) -> String {
     let cwd = std::env::current_dir().unwrap_or_default();
-    locations
-        .split(';')
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .map(|l| {
-            let is_plain = !l.contains(':') || std::path::Path::new(l).is_absolute();
-            let special = l.starts_with(['!', '@', '<', '%', '$']);
-            if is_plain && !special && std::path::Path::new(l).is_relative() {
-                cwd.join(l).display().to_string()
-            } else {
-                l.to_string()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(";")
+    wedjat_expr::locations::make_absolute(locations, &cwd)
 }
 
 fn wedjat_expr_size(s: &str) -> Result<u64, String> {

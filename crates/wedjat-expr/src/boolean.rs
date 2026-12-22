@@ -25,6 +25,7 @@
 //!
 //! `a NOT b` therefore means `a AND NOT b`, and a lone `NOT a` is allowed.
 
+use std::collections::HashMap;
 use std::fmt;
 
 /// How a term was written, which decides how it is matched.
@@ -318,6 +319,31 @@ struct Parser<'a> {
     terms: Vec<Term>,
     end: usize,
     loader: Option<FileLoader<'a>>,
+    /// How many parentheses and operators the parser is inside of.
+    depth: usize,
+    /// Position of each known term, so long term lists are read quickly.
+    known: HashMap<(String, TermKind), usize>,
+}
+
+/// Deepest nesting of parentheses, `NOT` and `LINERANGE:` in one expression.
+const MAX_DEPTH: usize = 200;
+
+/// Joins `nodes` with `join` as a balanced tree, so that long lists of terms stay shallow.
+/// The order of the nodes is kept.
+fn balanced(mut nodes: Vec<Node>, join: fn(Box<Node>, Box<Node>) -> Node) -> Option<Node> {
+    match nodes.len() {
+        0 => None,
+        1 => nodes.pop(),
+        // Short expressions keep the usual left-to-right shape.
+        n if n <= 16 => nodes
+            .into_iter()
+            .reduce(|a, b| join(Box::new(a), Box::new(b))),
+        n => {
+            let right = nodes.split_off(n / 2);
+            let (a, b) = (balanced(nodes, join)?, balanced(right, join)?);
+            Some(join(Box::new(a), Box::new(b)))
+        }
+    }
 }
 
 /// Parses a Boolean expression. `@path` term lists are read through `loader`;
@@ -336,6 +362,8 @@ pub fn parse(input: &str, loader: Option<FileLoader<'_>>) -> Result<BoolExpr, Pa
         terms: Vec::new(),
         end: input.chars().count(),
         loader,
+        depth: 0,
+        known: HashMap::new(),
     };
     let root = p.parse_or()?;
     if let Some((tok, at)) = p.toks.get(p.pos) {
@@ -390,26 +418,50 @@ impl Parser<'_> {
     }
 
     fn add_term(&mut self, text: String, kind: TermKind) -> usize {
-        let term = Term { text, kind };
-        if let Some(i) = self.terms.iter().position(|t| *t == term) {
+        if let Some(&i) = self.known.get(&(text.clone(), kind.clone())) {
             return i;
         }
-        self.terms.push(term);
+        self.known
+            .insert((text.clone(), kind.clone()), self.terms.len());
+        self.terms.push(Term { text, kind });
         self.terms.len() - 1
     }
 
+    /// Runs `f` one nesting level deeper; too much nesting is an error, not a crash.
+    fn nested(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<Node, ParseError>,
+    ) -> Result<Node, ParseError> {
+        if self.depth >= MAX_DEPTH {
+            return self.err(format!(
+                "the expression is nested too deeply (at most {MAX_DEPTH} levels)"
+            ));
+        }
+        self.depth += 1;
+        let r = f(self);
+        self.depth -= 1;
+        r
+    }
+
     fn parse_or(&mut self) -> Result<Node, ParseError> {
-        let mut left = self.parse_and()?;
+        let first = self.parse_and()?;
+        let mut parts = Vec::new();
         while self.peek() == Some(&Tok::Or) {
             self.next();
-            let right = self.parse_and()?;
-            left = Node::Or(Box::new(left), Box::new(right));
+            parts.push(self.parse_and()?);
         }
-        Ok(left)
+        if parts.is_empty() {
+            return Ok(first);
+        }
+        parts.insert(0, first);
+        match balanced(parts, Node::Or) {
+            Some(n) => Ok(n),
+            None => self.err("expression ends unexpectedly"),
+        }
     }
 
     fn parse_and(&mut self) -> Result<Node, ParseError> {
-        let mut left = self.parse_unary()?;
+        let mut parts = vec![self.parse_unary()?];
         loop {
             match self.peek() {
                 Some(Tok::And) => {
@@ -427,16 +479,18 @@ impl Parser<'_> {
                 ) => {}
                 _ => break,
             }
-            let right = self.parse_unary()?;
-            left = Node::And(Box::new(left), Box::new(right));
+            parts.push(self.parse_unary()?);
         }
-        Ok(left)
+        match balanced(parts, Node::And) {
+            Some(n) => Ok(n),
+            None => self.err("expression ends unexpectedly"),
+        }
     }
 
     fn parse_unary(&mut self) -> Result<Node, ParseError> {
         if self.peek() == Some(&Tok::Not) {
             self.next();
-            let inner = self.parse_unary()?;
+            let inner = self.nested(Self::parse_unary)?;
             return Ok(Node::Not(Box::new(inner)));
         }
         self.parse_near()
@@ -444,7 +498,7 @@ impl Parser<'_> {
 
     fn parse_near(&mut self) -> Result<Node, ParseError> {
         let first = self.parse_primary()?;
-        let mut result: Option<Node> = None;
+        let mut parts: Vec<Node> = Vec::new();
         let mut prev = first;
         while let Some(Tok::Near(distance)) = self.peek().cloned() {
             self.next();
@@ -456,18 +510,14 @@ impl Parser<'_> {
                     position: at,
                 });
             };
-            let near = Node::Near {
+            parts.push(Node::Near {
                 left: *l,
                 right: *r,
                 distance,
-            };
-            result = Some(match result {
-                None => near,
-                Some(acc) => Node::And(Box::new(acc), Box::new(near)),
             });
             prev = right;
         }
-        Ok(result.unwrap_or(prev))
+        Ok(balanced(parts, Node::And).unwrap_or(prev))
     }
 
     fn parse_term_text(&mut self, op: &str) -> Result<(String, bool), ParseError> {
@@ -485,7 +535,7 @@ impl Parser<'_> {
         let at = self.here();
         match self.next() {
             Some(Tok::LParen) => {
-                let inner = self.parse_or()?;
+                let inner = self.nested(Self::parse_or)?;
                 if self.next() != Some(Tok::RParen) {
                     return Err(ParseError {
                         message: "missing ')'".into(),
@@ -504,7 +554,7 @@ impl Parser<'_> {
             }
             Some(Tok::FileRef(path)) => self.file_list(&path, at),
             Some(Tok::Lines(range)) => {
-                let inner = self.parse_primary()?;
+                let inner = self.nested(Self::parse_primary)?;
                 Ok(Node::Lines {
                     range,
                     inner: Box::new(inner),
@@ -534,15 +584,13 @@ impl Parser<'_> {
             message: format!("cannot read term list '{path}': {e}"),
             position: at,
         })?;
-        let mut node: Option<Node> = None;
-        for line in contents.lines().map(str::trim).filter(|l| !l.is_empty()) {
-            let term = Node::Term(self.add_term(line.to_string(), TermKind::Plain));
-            node = Some(match node {
-                None => term,
-                Some(acc) => Node::Or(Box::new(acc), Box::new(term)),
-            });
-        }
-        node.ok_or_else(|| ParseError {
+        let terms: Vec<Node> = contents
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(|line| Node::Term(self.add_term(line.to_string(), TermKind::Plain)))
+            .collect();
+        balanced(terms, Node::Or).ok_or_else(|| ParseError {
             message: format!("term list '{path}' contains no terms"),
             position: at,
         })
@@ -560,15 +608,8 @@ pub fn from_term_list(contents: &str) -> Option<BoolExpr> {
             kind: TermKind::Plain,
         })
         .collect();
-    let mut node: Option<Node> = None;
-    for i in 0..terms.len() {
-        let term = Node::Term(i);
-        node = Some(match node {
-            None => term,
-            Some(acc) => Node::Or(Box::new(acc), Box::new(term)),
-        });
-    }
-    node.map(|root| BoolExpr { root, terms })
+    balanced((0..terms.len()).map(Node::Term).collect(), Node::Or)
+        .map(|root| BoolExpr { root, terms })
 }
 
 #[cfg(test)]
@@ -588,6 +629,20 @@ mod tests {
         let e = p("invoice payment");
         assert_eq!(e.root, Node::And(t(0), t(1)));
         assert_eq!(e.terms[1].text, "payment");
+    }
+
+    #[test]
+    fn long_and_deep_expressions() {
+        let deep = format!("{}a{}", "(".repeat(50_000), ")".repeat(50_000));
+        assert!(parse(&deep, None).unwrap_err().message.contains("deeply"));
+        let nots = format!("{}a", "NOT ".repeat(50_000));
+        assert!(parse(&nots, None).is_err());
+        let long: Vec<String> = (0..50_000).map(|i| format!("t{i}")).collect();
+        assert_eq!(p(&long.join(" ")).terms.len(), 50_000);
+        assert_eq!(
+            from_term_list(&long.join("\n")).unwrap().terms.len(),
+            50_000
+        );
     }
 
     #[test]

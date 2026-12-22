@@ -274,6 +274,14 @@ impl TextMatcher {
         })
     }
 
+    /// Whether each line is decided on its own, so that a text can be searched in pieces.
+    pub fn is_line_based(&self) -> bool {
+        match &self.kind {
+            Kind::Bool(b) => !b.whole_text,
+            Kind::MultiLine { .. } => false,
+        }
+    }
+
     /// Whether `text` matches (no line details are collected).
     pub fn is_match(&self, text: &str) -> bool {
         let cfg = LineConfig {
@@ -441,8 +449,23 @@ impl Lines {
 
 fn collect_occurrences(term: &TermMatcher, text: &str, lines: &Lines) -> Vec<Occ> {
     let mut raw = Vec::new();
+    let earlier = crate::re::take_limit_hit();
     term.find_into(text, 0, &mut raw);
     let mut occs = Vec::with_capacity(raw.len());
+    if crate::re::take_limit_hit() {
+        // Too many steps over the whole text: go line by line, so that only the lines that are
+        // really too much for the expression are missed (and reported).
+        let mut spans = Vec::new();
+        for line in 0..lines.len() {
+            spans.clear();
+            term.find_into(lines.text(text, line), lines.starts[line], &mut spans);
+            occs.extend(spans.iter().map(|&(start, end)| Occ { line, start, end }));
+        }
+        return occs;
+    }
+    if earlier {
+        crate::re::note_limit();
+    }
     let mut rescan = BTreeSet::new();
     for (s, e) in raw {
         let line = lines.line_of(s);

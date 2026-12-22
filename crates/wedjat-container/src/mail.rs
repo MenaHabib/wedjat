@@ -73,6 +73,7 @@ fn emit(mail: Mail, inner: String, opts: &Options, visit: &mut dyn FnMut(Item) -
         is_dir: false,
         data: text.into_bytes(),
         complete: true,
+        problem: None,
         message: true,
     };
     if !visit(message) {
@@ -87,6 +88,7 @@ fn emit(mail: Mail, inner: String, opts: &Options, visit: &mut dyn FnMut(Item) -
             is_dir: false,
             data: mail.body.clone().into_bytes(),
             complete: true,
+            problem: None,
             message: false,
         };
         if !visit(item) {
@@ -114,6 +116,8 @@ fn emit(mail: Mail, inner: String, opts: &Options, visit: &mut dyn FnMut(Item) -
                 is_dir: false,
                 data: if complete { data } else { Vec::new() },
                 complete,
+                problem: (!complete)
+                    .then(|| "larger than the size limit for container entries".to_string()),
                 message: false,
             };
             if !visit(item) {
@@ -194,18 +198,32 @@ pub fn eml(
 pub fn mbox(
     bytes: &[u8],
     opts: &Options,
+    stop: &dyn Fn() -> bool,
     visit: &mut dyn FnMut(Item) -> bool,
 ) -> Result<(), String> {
     let messages = mail_parser::mailbox::mbox::MessageIterator::new(Cursor::new(bytes));
+    let mut unreadable = 0;
     for (i, message) in messages.enumerate() {
-        let Ok(message) = message else { break };
+        if stop() {
+            return Ok(());
+        }
+        let message =
+            message.map_err(|e| format!("the mailbox cannot be read after {i} messages: {e:?}"))?;
         let Some(mail) = parse_rfc822(message.contents(), opts.strip_html) else {
+            unreadable += 1;
             continue;
         };
         let inner = format!("{:05} {}", i + 1, clean_name(&mail.subject));
         if !emit(mail, inner, opts, visit) {
-            break;
+            return Ok(());
         }
+    }
+    unread(unreadable)
+}
+
+fn unread(count: usize) -> Result<(), String> {
+    if count > 0 {
+        return Err(format!("{count} messages or folders could not be read"));
     }
     Ok(())
 }
@@ -337,6 +355,7 @@ pub fn pst(path: &Path, opts: &Options, visit: &mut dyn FnMut(Item) -> bool) -> 
         store: Rc<dyn Store>,
         opts: &'a Options,
         count: usize,
+        unreadable: usize,
     }
 
     impl Walk<'_> {
@@ -353,6 +372,7 @@ pub fn pst(path: &Path, opts: &Options, visit: &mut dyn FnMut(Item) -> bool) -> 
                         continue;
                     };
                     let Ok(message) = self.store.open_message(&entry, None) else {
+                        self.unreadable += 1;
                         continue;
                     };
                     let p = message.properties();
@@ -398,6 +418,7 @@ pub fn pst(path: &Path, opts: &Options, visit: &mut dyn FnMut(Item) -> bool) -> 
                         continue;
                     };
                     let Ok(sub) = self.store.open_folder(&entry) else {
+                        self.unreadable += 1;
                         continue;
                     };
                     let name = clean_name(&text(sub.properties().get(0x3001)));
@@ -410,6 +431,7 @@ pub fn pst(path: &Path, opts: &Options, visit: &mut dyn FnMut(Item) -> bool) -> 
                         is_dir: true,
                         data: Vec::new(),
                         complete: false,
+                        problem: None,
                         message: false,
                     };
                     if !visit(item) || !self.folder(&sub, &sub_prefix, visit) {
@@ -433,8 +455,11 @@ pub fn pst(path: &Path, opts: &Options, visit: &mut dyn FnMut(Item) -> bool) -> 
         store: store.clone(),
         opts,
         count: 0,
+        unreadable: 0,
     };
-    walk.folder(&root, "", visit);
+    if walk.folder(&root, "", visit) {
+        return unread(walk.unreadable);
+    }
     Ok(())
 }
 
@@ -484,7 +509,7 @@ Date: Tue, 1 Oct 2024 10:00:00 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multi
             "From ana@example.com Tue Oct  1 10:00:00 2024\n{}\nFrom bo@example.com Tue Oct  1 11:00:00 2024\nSubject: Second\n\nbody two\n",
             EML.replace("\r\n", "\n")
         );
-        let items = collect(|v| mbox(data.as_bytes(), &Options::default(), v).unwrap());
+        let items = collect(|v| mbox(data.as_bytes(), &Options::default(), &|| false, v).unwrap());
         let names: Vec<&str> = items.iter().map(|i| i.name.as_str()).collect();
         assert_eq!(names, vec!["Quarterly figures", "numbers.csv", "Second"]);
         assert!(items[2].inner.starts_with("00002 "));

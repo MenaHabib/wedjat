@@ -25,6 +25,7 @@ pub mod text;
 pub use fuzzy::FuzzySensitivity;
 pub use hash::{HashAlgorithm, HashMatcher};
 pub use name::NameMatcher;
+pub use re::take_limit_hit;
 pub use text::{
     ExprType, LineConfig, LineHit, RegexSyntax, TextMatch, TextMatchOptions, TextMatcher,
 };

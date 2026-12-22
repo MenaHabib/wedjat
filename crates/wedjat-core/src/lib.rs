@@ -20,11 +20,11 @@ pub mod paths;
 pub mod policy;
 
 pub use containers::{
-    EntryText, VirtualItem, extract_virtual_temp, for_each_entry, read_virtual,
-    read_virtual_document, save_virtual,
+    EntryText, VirtualItem, extract_virtual_temp, for_each_entry, opens, read_virtual,
+    read_virtual_document, read_virtual_many, safe_file_name, save_virtual,
 };
-pub use documents::{DocumentReader, read_document};
-pub use engine::{Highlighter, Search, run_to_end, start};
+pub use documents::{DocumentReader, READERS_VERSION, read_document};
+pub use engine::{Highlighter, Lookup, LookupFn, Search, run_to_end, start, start_with_lookup};
 pub use model::*;
 pub use wedjat_container::Kind as ContainerKind;
 pub use wedjat_extract::Format as DocumentFormat;

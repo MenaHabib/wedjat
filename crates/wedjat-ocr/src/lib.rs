@@ -10,13 +10,13 @@
 //! (or shipped next to Wedjat), on pictures and on the page images of scanned PDFs.
 
 mod pdf;
+pub mod process;
 
 pub use pdf::{PageImage, page_images};
 
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
 
 /// Picture types Tesseract can read.
 pub const IMAGE_EXTENSIONS: [&str; 13] = [
@@ -85,65 +85,18 @@ pub fn find_tesseract(configured: Option<&Path>) -> Option<PathBuf> {
 fn command(exe: &Path) -> Command {
     let mut cmd = Command::new(exe);
     // One thread per recognition: Wedjat already runs several at once.
-    cmd.env("OMP_THREAD_LIMIT", "1")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
+    cmd.env("OMP_THREAD_LIMIT", "1");
     cmd
 }
 
+/// Most text accepted from one recognition.
+const MAX_OUTPUT: u64 = 64 * 1024 * 1024;
+
 /// Runs a command, stopping it after `timeout`. Returns standard output.
-fn run(mut cmd: Command, timeout: Duration) -> Result<String, String> {
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("cannot start Tesseract: {e}"))?;
-    let mut out = child.stdout.take().ok_or("Tesseract has no output")?;
-    let mut err = child.stderr.take().ok_or("Tesseract has no error output")?;
-    let out_thread = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = out.read_to_end(&mut buf);
-        buf
-    });
-    let err_thread = std::thread::spawn(move || {
-        let mut s = String::new();
-        let _ = err.read_to_string(&mut s);
-        s
-    });
-    let started = Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(s)) => break s,
-            Ok(None) if started.elapsed() > timeout => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!(
-                    "text recognition stopped after {} s",
-                    timeout.as_secs()
-                ));
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(15)),
-            Err(e) => return Err(format!("Tesseract failed: {e}")),
-        }
-    };
-    let out = out_thread.join().unwrap_or_default();
-    let err = err_thread.join().unwrap_or_default();
-    if status.success() {
-        Ok(String::from_utf8_lossy(&out).into_owned())
-    } else {
-        let msg = err
-            .lines()
-            .map(str::trim)
-            .rfind(|l| !l.is_empty())
-            .unwrap_or("unknown error")
-            .to_string();
-        Err(format!("Tesseract: {msg}"))
-    }
+fn run(cmd: Command, timeout: Duration) -> Result<String, String> {
+    process::run(cmd, timeout, MAX_OUTPUT)
+        .map(|out| String::from_utf8_lossy(&out).into_owned())
+        .map_err(|e| format!("Tesseract: {e}"))
 }
 
 /// The version line of a Tesseract program.
@@ -187,6 +140,11 @@ impl Ocr {
         let mut cmd = command(&self.exe);
         cmd.arg(path).arg("stdout");
         if !self.languages.is_empty() {
+            // The names become file names of language data: nothing outside its folder.
+            let odd = |c: char| !(c.is_ascii_alphanumeric() || "_-+/".contains(c));
+            if self.languages.contains(odd) || self.languages.starts_with(['/', '-']) {
+                return Err(format!("not a language name: {}", self.languages));
+            }
             cmd.arg("-l").arg(&self.languages);
         }
         run(cmd, self.timeout).map(|t| tidy(&t))

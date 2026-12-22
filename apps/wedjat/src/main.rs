@@ -14,6 +14,7 @@
 mod alerts;
 mod app;
 mod assistant;
+mod background;
 mod columns;
 mod favourites;
 mod form;
@@ -46,7 +47,8 @@ pub struct Startup {
     pub open: Option<std::path::PathBuf>,
 }
 
-/// Reads the start-up values; plain relative locations are taken relative to `cwd`.
+/// Reads the start-up values; relative locations are taken relative to `cwd`. Each location is
+/// one argument, and is quoted here where a list of locations needs it.
 pub fn parse_startup(args: &[String], cwd: &std::path::Path) -> Startup {
     let mut s = Startup::default();
     let mut args = args.iter().cloned();
@@ -57,14 +59,14 @@ pub fn parse_startup(args: &[String], cwd: &std::path::Path) -> Startup {
             "--start" => s.start = true,
             "--open" => s.open = args.next().map(|p| cwd.join(p)),
             _ => {
-                let special = a.starts_with(['!', '@', '<', '%', '$'])
-                    || a.contains(':') && !std::path::Path::new(&a).is_absolute();
-                let path = std::path::Path::new(&a);
-                if !special && path.is_relative() {
-                    s.locations.push(cwd.join(path).display().to_string());
-                } else {
-                    s.locations.push(a);
-                }
+                // Explorer gives a drive as "C:\", whose last quote then counts as escaped.
+                let a = match a.strip_suffix('"') {
+                    Some(drive) if cfg!(windows) => format!("{drive}\\"),
+                    _ => a,
+                };
+                let quoted = wedjat_expr::locations::quote(&a);
+                s.locations
+                    .push(wedjat_expr::locations::make_absolute(&quoted, cwd));
             }
         }
     }
@@ -92,7 +94,10 @@ fn run(renderer: eframe::Renderer, startup: Startup) -> eframe::Result {
 }
 
 fn main() -> eframe::Result {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
     // Used by installers: add or remove the file manager menu entries and file types.
     for (flag, action) in [
         (

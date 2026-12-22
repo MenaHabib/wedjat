@@ -9,16 +9,18 @@
 //! The application shell: tabs, menus, shortcuts, panels and saved settings.
 
 use crate::assistant::{self, Assistant, RegexBuilder, Target};
+use crate::background::{Done, Latest, Task};
 use crate::favourites::{self, Draft, FavAction, Favourite, FavouritesUi};
 use crate::form::CriteriaForm;
 use crate::history::{History, Recent};
-use crate::saved::{self, SearchFile, TabFile, TabState, WorkspaceFile};
+use crate::saved::{self, Opened, SearchFile, TabFile, TabState, WorkspaceFile};
 use crate::settings::{self, Settings};
 use crate::tab::{DetailTab, SearchTab, Snapshot};
 use crate::ui_index::{self, IndexService, ManagerUi, QuickAction, QuickUi};
-use crate::ui_output::{self, CopyJob, CopyUi, ExportUi, Results};
+use crate::ui_output::{self, CopyJob, CopyUi, Counts, ExportUi, Results};
 use crate::{format, theme, ui_criteria, ui_detail, ui_results};
 use egui::{Key, KeyboardShortcut, Modifiers, Ui};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Where the detail pane is shown.
@@ -47,7 +49,15 @@ impl PanePlacement {
     }
 }
 
+/// An opened file that wants to run programs, until the user has decided.
+struct Asking {
+    path: PathBuf,
+    opened: Opened,
+    programs: Vec<String>,
+}
+
 pub struct WedjatApp {
+    ctx: egui::Context,
     pub tabs: Vec<SearchTab>,
     pub active: usize,
     pub full_mode: bool,
@@ -67,47 +77,63 @@ pub struct WedjatApp {
     export_ui: ExportUi,
     copy_ui: CopyUi,
     copy_job: Option<CopyJob>,
+    /// Things being done in the background.
+    tasks: Vec<Task>,
+    export_task: Option<Task>,
+    asking: Vec<Asking>,
+    pub script_check: Latest<(String, String), Result<(), String>>,
     pub indexes: IndexService,
     pub index_ui: ManagerUi,
     pub quick_ui: QuickUi,
     pub ocr_probe: OcrProbe,
     single: Option<crate::single::Listener>,
     /// Portable devices listed in the locations editor.
-    devices: Option<Result<Vec<wedjat_mtp::Device>, String>>,
+    devices: Latest<u32, Result<Vec<wedjat_mtp::Device>, String>>,
+    /// How often the devices were asked for.
+    devices_asked: u32,
 }
 
 /// The Tesseract program found: its path, version and installed languages.
 pub type TesseractInfo = (std::path::PathBuf, String, Vec<String>);
 
-/// What was found about the Tesseract program (checked when its configured path changes).
+/// What was found about the Tesseract program (checked again when its path changes).
 #[derive(Default)]
 pub struct OcrProbe {
-    checked_for: Option<Option<std::path::PathBuf>>,
-    /// Program, version and languages, or why it is unavailable.
-    pub result: Option<Result<TesseractInfo, String>>,
+    found: Latest<Option<PathBuf>, Result<TesseractInfo, String>>,
+    /// The path is being typed: nothing is started before it is complete.
+    pub typing: bool,
 }
 
 impl OcrProbe {
-    /// Looks for Tesseract (again) if the configured path changed.
-    pub fn check(&mut self, configured: &Option<std::path::PathBuf>) {
-        if self.checked_for.as_ref() == Some(configured) {
-            return;
+    /// The program, version and languages, or why it is unavailable; `None` until known.
+    pub fn check(
+        &mut self,
+        ctx: &egui::Context,
+        configured: &Option<PathBuf>,
+    ) -> Option<Result<TesseractInfo, String>> {
+        if !self.typing {
+            self.found.ask(
+                ctx,
+                configured,
+                |configured| match wedjat_ocr::find_tesseract(configured.as_deref()) {
+                    Some(exe) => {
+                        let version = wedjat_ocr::version(&exe).unwrap_or_default();
+                        let langs = wedjat_ocr::languages(&exe).unwrap_or_default();
+                        Ok((exe, version, langs))
+                    }
+                    None if configured.is_some() => {
+                        Err("Tesseract was not found at that path".into())
+                    }
+                    None => Err(
+                        "Tesseract was not found. Install it (see the Tesseract project's \
+                         downloads for Windows and macOS, or your Linux package manager), or \
+                         give its path below."
+                            .into(),
+                    ),
+                },
+            );
         }
-        self.checked_for = Some(configured.clone());
-        self.result = Some(match wedjat_ocr::find_tesseract(configured.as_deref()) {
-            Some(exe) => {
-                let version = wedjat_ocr::version(&exe).unwrap_or_default();
-                let langs = wedjat_ocr::languages(&exe).unwrap_or_default();
-                Ok((exe, version, langs))
-            }
-            None => Err(if configured.is_some() {
-                "Tesseract was not found at that path".into()
-            } else {
-                "Tesseract was not found. Install it (see the Tesseract project's downloads for \
-                 Windows and macOS, or your Linux package manager), or give its path below."
-                    .into()
-            }),
-        });
+        self.found.value().cloned()
     }
 }
 
@@ -168,6 +194,7 @@ impl WedjatApp {
         }
         let open = startup.open.clone();
         let mut app = WedjatApp {
+            ctx: cc.egui_ctx.clone(),
             tabs: vec![tab],
             active: 0,
             full_mode: get("ui.full_mode").is_some_and(|v| v == "true"),
@@ -185,6 +212,10 @@ impl WedjatApp {
             export_ui: ExportUi::default(),
             copy_ui: CopyUi::default(),
             copy_job: None,
+            tasks: Vec::new(),
+            export_task: None,
+            asking: Vec::new(),
+            script_check: Latest::default(),
             indexes: IndexService::load(),
             index_ui: ManagerUi::default(),
             quick_ui: QuickUi::default(),
@@ -192,7 +223,8 @@ impl WedjatApp {
             single: crate::single::enabled()
                 .then(crate::single::listen)
                 .flatten(),
-            devices: None,
+            devices: Latest::default(),
+            devices_asked: 0,
         };
         if let Some(path) = open {
             app.open_file(&path);
@@ -231,54 +263,135 @@ impl WedjatApp {
     }
 
     /// The active tab's results, in display order, for exporting and copying.
-    fn results(&self) -> Results<'_> {
+    fn results(&self, selected_only: bool) -> Results {
         let tab = &self.tabs[self.active];
         Results {
-            all: tab.view.iter().map(|&i| &tab.results[i]).collect(),
-            selected: tab.selected(),
-            messages: &tab.messages,
+            hits: if selected_only {
+                tab.selected()
+            } else {
+                tab.shown()
+            },
+            messages: tab.messages.clone(),
             stats: tab.current_stats().unwrap_or_default(),
             containers: tab.containers.clone(),
         }
+    }
+
+    /// Does something in the background; its outcome is shown in the status bar.
+    pub fn run_task(
+        &mut self,
+        label: &str,
+        work: impl FnOnce() -> Result<Done, String> + Send + 'static,
+    ) {
+        self.tasks.push(Task::start(&self.ctx, label, work));
+    }
+
+    /// Opens a result with its default application (entries of archives and mail are copied
+    /// to a temporary file first).
+    pub fn open_result(&mut self, idx: usize) {
+        let tab = &self.tabs[self.active];
+        let Some(hit) = tab.results.get(idx).cloned() else {
+            return;
+        };
+        let containers = tab.containers.clone();
+        self.run_task("Opening", move || {
+            match &hit.source {
+                Some(_) if hit.is_dir => Err("folders inside archives cannot be opened".into()),
+                Some(src) => wedjat_core::extract_virtual_temp(src, &containers)
+                    .and_then(|p| crate::platform::open(&p)),
+                None => crate::platform::open(&hit.path),
+            }
+            .map(|()| Done::default())
+        });
+    }
+
+    /// Saves an entry of an archive or mail file in the downloads folder.
+    pub fn save_result(&mut self, idx: usize) {
+        let tab = &self.tabs[self.active];
+        let Some(src) = tab.results.get(idx).and_then(|h| h.source.clone()) else {
+            return;
+        };
+        let containers = tab.containers.clone();
+        self.run_task("Saving", move || {
+            let folder = dirs::download_dir()
+                .or_else(dirs::home_dir)
+                .ok_or("there is no downloads folder")?;
+            wedjat_core::save_virtual(&src, &containers, &folder)
+                .map(|p| Done::say(format!("Saved {}", p.display())))
+        });
     }
 
     /// Opens a result in the configured editor at `line` (entries of archives and mail are
     /// copied to a temporary file first).
     pub fn edit_result(&mut self, idx: usize, line: u64) {
         let tab = &self.tabs[self.active];
-        let Some(hit) = tab.results.get(idx) else {
+        let Some(hit) = tab.results.get(idx).cloned() else {
             return;
         };
+        let containers = tab.containers.clone();
         if self.settings.editor.trim().is_empty() {
             self.notice = Some("Choose an editor first: Tools → Settings → Editor".into());
             return;
         }
-        let path = match &hit.source {
-            Some(src) => match wedjat_core::extract_virtual_temp(src, &tab.containers) {
-                Ok(p) => p,
-                Err(e) => {
-                    self.notice = Some(format!("⚠ {e}"));
-                    return;
-                }
-            },
-            None => hit.path.clone(),
-        };
-        if let Err(e) = crate::platform::open_in_editor(&self.settings.editor, &path, line) {
-            self.notice = Some(format!("⚠ {e}"));
-        }
+        let editor = self.settings.editor.clone();
+        self.run_task("Opening", move || {
+            let path = match &hit.source {
+                Some(src) => wedjat_core::extract_virtual_temp(src, &containers)?,
+                None => hit.path.clone(),
+            };
+            crate::platform::open_in_editor(&editor, &path, line).map(|()| Done::default())
+        });
     }
 
     /// Opens a saved search, tab or workspace, by its file type.
-    pub fn open_file(&mut self, path: &std::path::Path) {
-        let ext = path
-            .extension()
-            .map(|e| e.to_string_lossy().to_lowercase())
-            .unwrap_or_default();
-        match ext.as_str() {
-            e if e == saved::TAB_EXT => self.open_tab_file(path),
-            e if e == saved::WORKSPACE_EXT => self.open_workspace_file(path),
-            _ => self.open_search_file(path),
+    pub fn open_file(&mut self, path: &Path) {
+        match Opened::read(path) {
+            Ok(mut opened) => {
+                let programs = opened.programs();
+                if programs.is_empty() {
+                    self.use_opened(path, opened);
+                } else {
+                    self.asking.push(Asking {
+                        path: path.to_path_buf(),
+                        opened,
+                        programs,
+                    });
+                }
+            }
+            Err(e) => self.notice = Some(format!("⚠ {e}")),
         }
+    }
+
+    fn use_opened(&mut self, path: &Path, opened: Opened) {
+        let result = match opened {
+            Opened::Search(file) => {
+                let tab = self.tab();
+                if file.with_settings {
+                    tab.form = file.form;
+                } else {
+                    tab.form.take_criteria(&file.form);
+                }
+                tab.title = tab.form.title();
+                Ok(())
+            }
+            Opened::Tab(state) => {
+                self.tabs.push(Self::tab_from_state(*state));
+                self.active = self.tabs.len() - 1;
+                Ok(())
+            }
+            Opened::Workspace(file) if file.tabs.is_empty() => {
+                Err("the workspace has no tabs".into())
+            }
+            Opened::Workspace(file) => {
+                for tab in &mut self.tabs {
+                    tab.stop();
+                }
+                self.tabs = file.tabs.into_iter().map(Self::tab_from_state).collect();
+                self.active = file.active.min(self.tabs.len() - 1);
+                Ok(())
+            }
+        };
+        self.report(result, |()| format!("Opened {}", path.display()));
     }
 
     pub fn print(&mut self) {
@@ -287,9 +400,9 @@ impl WedjatApp {
         } else {
             wedjat_report::Report::Lines
         };
-        let r = ui_output::print(&self.results(), report);
-        self.report(r, |p| {
-            format!("Opened the print view in your browser ({})", p.display())
+        let results = self.results(false);
+        self.run_task("Preparing to print", move || {
+            ui_output::print(&results, report)
         });
     }
 
@@ -328,9 +441,8 @@ impl WedjatApp {
             self.tab().start();
             return;
         }
-        let built = self.tabs[self.active].form.build();
-        match built.and_then(|(c, o)| self.indexes.candidates(&index, &c, &o)) {
-            Ok((paths, documents)) => self.tab().start_indexed(paths, &index, documents),
+        match self.indexes.registry.resolve(&index) {
+            Ok(entries) => self.tab().start_indexed(&index, entries),
             Err(e) => self.tab().error = Some(format!("index '{index}': {e}")),
         }
     }
@@ -422,22 +534,8 @@ impl WedjatApp {
 
     pub fn open_search(&mut self) {
         if let Some(path) = saved::ask_open(saved::SEARCH_EXT) {
-            self.open_search_file(&path);
+            self.open_file(&path);
         }
-    }
-
-    pub fn open_search_file(&mut self, path: &std::path::Path) {
-        let r = saved::read::<SearchFile>(path, saved::SEARCH_EXT);
-        if let Ok(file) = &r {
-            let tab = self.tab();
-            if file.with_settings {
-                tab.form = file.form.clone();
-            } else {
-                tab.form.take_criteria(&file.form);
-            }
-            tab.title = tab.form.title();
-        }
-        self.report(r, |_| format!("Opened {}", path.display()));
     }
 
     pub fn save_tab(&mut self) {
@@ -446,23 +544,16 @@ impl WedjatApp {
         let Some(path) = saved::ask_save(saved::TAB_EXT, &saved::file_stem(&title)) else {
             return;
         };
-        let r = saved::write(&path, &TabFile::new(state));
-        self.report(r, |()| format!("Saved {}", path.display()));
+        self.run_task("Saving the tab", move || {
+            saved::write(&path, &TabFile::new(state))?;
+            Ok(Done::say(format!("Saved {}", path.display())))
+        });
     }
 
     pub fn open_tab(&mut self) {
         if let Some(path) = saved::ask_open(saved::TAB_EXT) {
-            self.open_tab_file(&path);
+            self.open_file(&path);
         }
-    }
-
-    pub fn open_tab_file(&mut self, path: &std::path::Path) {
-        let r = saved::read::<TabFile>(path, saved::TAB_EXT);
-        let r = r.map(|file| {
-            self.tabs.push(Self::tab_from_state(file.tab));
-            self.active = self.tabs.len() - 1;
-        });
-        self.report(r, |()| format!("Opened {}", path.display()));
     }
 
     pub fn save_workspace(&mut self) {
@@ -470,30 +561,17 @@ impl WedjatApp {
         let Some(path) = saved::ask_save(saved::WORKSPACE_EXT, "workspace") else {
             return;
         };
-        let r = saved::write(&path, &WorkspaceFile::new(tabs, self.active));
-        self.report(r, |()| format!("Saved {}", path.display()));
+        let active = self.active;
+        self.run_task("Saving the workspace", move || {
+            saved::write(&path, &WorkspaceFile::new(tabs, active))?;
+            Ok(Done::say(format!("Saved {}", path.display())))
+        });
     }
 
     pub fn open_workspace(&mut self) {
         if let Some(path) = saved::ask_open(saved::WORKSPACE_EXT) {
-            self.open_workspace_file(&path);
+            self.open_file(&path);
         }
-    }
-
-    pub fn open_workspace_file(&mut self, path: &std::path::Path) {
-        let r = saved::read::<WorkspaceFile>(path, saved::WORKSPACE_EXT);
-        let r = r.and_then(|file| {
-            if file.tabs.is_empty() {
-                return Err("the workspace has no tabs".into());
-            }
-            for tab in &mut self.tabs {
-                tab.stop();
-            }
-            self.tabs = file.tabs.into_iter().map(Self::tab_from_state).collect();
-            self.active = file.active.min(self.tabs.len() - 1);
-            Ok(())
-        });
-        self.report(r, |()| format!("Opened {}", path.display()));
     }
 
     /// Copies the selected paths (one per line) to the clipboard.
@@ -899,6 +977,11 @@ impl WedjatApp {
                 ui.separator();
                 ui.label(format!("⚡ via index {name}"));
             }
+            for task in self.tasks.iter().chain(&self.export_task) {
+                ui.separator();
+                ui.spinner();
+                ui.label(format!("{}…", task.label));
+            }
             if let Some(job) = &self.copy_job {
                 ui.separator();
                 ui.spinner();
@@ -920,7 +1003,72 @@ impl WedjatApp {
         });
     }
 
+    /// Shows how a background task went.
+    fn finish(&mut self, ctx: &egui::Context, outcome: Result<Done, String>) {
+        match outcome {
+            Ok(done) => {
+                if let Some(text) = done.clipboard {
+                    ctx.copy_text(text);
+                }
+                if !done.notice.is_empty() {
+                    self.notice = Some(done.notice);
+                }
+            }
+            Err(e) => self.notice = Some(format!("⚠ {e}")),
+        }
+    }
+
+    /// Asks before programs or scripts named in an opened file are used.
+    fn asking_window(&mut self, ctx: &egui::Context) {
+        let Some(q) = self.asking.first() else {
+            return;
+        };
+        let mut answer = None;
+        egui::Modal::new(egui::Id::unique("asking")).show(ctx, |ui| {
+            ui.set_max_width(560.0);
+            ui.heading("This file wants to run programs");
+            ui.label(format!(
+                "{} contains settings that make a search run the following on your computer. \
+                 Use them only if you trust where the file comes from.",
+                q.path.display()
+            ));
+            ui.add_space(6.0);
+            egui::ScrollArea::vertical()
+                .max_height(260.0)
+                .show(ui, |ui| {
+                    for p in &q.programs {
+                        ui.label(egui::RichText::new(p).monospace());
+                        ui.separator();
+                    }
+                });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if ui.add(theme::primary_button("Open without them")).clicked() {
+                    answer = Some(Some(false));
+                }
+                if ui.button("Open and use them").clicked() {
+                    answer = Some(Some(true));
+                }
+                if ui.button("Cancel").clicked() {
+                    answer = Some(None);
+                }
+            });
+        });
+        if let Some(answer) = answer {
+            let mut q = self.asking.remove(0);
+            match answer {
+                Some(true) => self.use_opened(&q.path, q.opened),
+                Some(false) => {
+                    q.opened.clear_programs();
+                    self.use_opened(&q.path, q.opened);
+                }
+                None => {}
+            }
+        }
+    }
+
     fn windows(&mut self, ctx: &egui::Context) {
+        self.asking_window(ctx);
         ui_index::manager_window(ctx, &mut self.index_ui, &mut self.indexes);
         if let Some(QuickAction::FullSearch { text, index }) =
             ui_index::quick_window(ctx, &mut self.quick_ui, &self.indexes)
@@ -956,16 +1104,26 @@ impl WedjatApp {
         if self.export_ui.open || self.copy_ui.open {
             let mut export_ui = std::mem::take(&mut self.export_ui);
             let mut copy_ui = std::mem::take(&mut self.copy_ui);
-            let job = {
-                let results = self.results();
-                ui_output::export_window(ctx, &mut export_ui, &results);
-                ui_output::copy_window(ctx, &mut copy_ui, &results)
+            let tab = &self.tabs[self.active];
+            let counts = Counts {
+                shown: tab.view.len(),
+                selected: tab.selected_count(),
             };
+            let busy = self.export_task.is_some();
+            if let Some(target) = ui_output::export_window(ctx, &mut export_ui, counts, busy) {
+                let results = self.results(export_ui.selected_only);
+                export_ui.status = None;
+                let settings = export_ui.clone();
+                self.export_task = Some(Task::start(ctx, "Exporting", move || {
+                    settings.export(&results, &target)
+                }));
+            }
+            if let Some((dest, opts)) = ui_output::copy_window(ctx, &mut copy_ui, counts) {
+                let results = self.results(copy_ui.selected_only);
+                self.copy_job = Some(CopyJob::start(results, dest, opts));
+            }
             self.export_ui = export_ui;
             self.copy_ui = copy_ui;
-            if let Some(job) = job {
-                self.copy_job = Some(job);
-            }
         }
         if self.show_settings {
             let mut open = true;
@@ -981,7 +1139,7 @@ impl WedjatApp {
                 theme::install(ctx, self.settings.accent);
                 ctx.set_theme(self.settings.theme.preference());
                 for tab in &mut self.tabs {
-                    tab.viewer = None;
+                    tab.forget_viewer();
                     tab.syntax_colouring = self.settings.syntax_colouring;
                 }
             }
@@ -1061,9 +1219,16 @@ impl WedjatApp {
                                 .on_hover_text("Portable devices connected with MTP")
                                 .clicked()
                             {
-                                self.devices = Some(wedjat_mtp::devices());
+                                self.devices_asked += 1;
                             }
-                            match &self.devices {
+                            if self.devices_asked > 0 {
+                                self.devices
+                                    .ask(ctx, &self.devices_asked, |_| wedjat_mtp::devices());
+                                if self.devices.busy() {
+                                    ui.spinner();
+                                }
+                            }
+                            match self.devices.value() {
                                 Some(Ok(list)) if list.is_empty() => {
                                     ui.label(egui::RichText::new("No devices connected.").weak());
                                 }
@@ -1095,10 +1260,10 @@ impl WedjatApp {
                     .map(str::trim)
                     .filter(|l| !l.is_empty())
                     .map(|l| {
-                        if l.contains(';') {
-                            format!("\"{l}\"")
-                        } else {
+                        if l.contains('"') {
                             l.to_string()
+                        } else {
+                            wedjat_expr::locations::quote(l)
                         }
                     })
                     .collect::<Vec<_>>()
@@ -1140,10 +1305,33 @@ impl eframe::App for WedjatApp {
         }
         if let Some(job) = &mut self.copy_job {
             running = true;
-            if let Some(summary) = job.poll() {
-                self.notice = Some(ui_output::describe(&summary));
+            if let Some(outcome) = job.poll() {
+                self.notice = Some(match outcome {
+                    Ok(summary) => ui_output::describe(&summary),
+                    Err(e) => format!("⚠ {e}"),
+                });
                 self.copy_job = None;
             }
+        }
+        running |= !self.tasks.is_empty() || self.export_task.is_some();
+        let mut finished = Vec::new();
+        self.tasks.retain(|t| match t.poll() {
+            Some(outcome) => {
+                finished.push(outcome);
+                false
+            }
+            None => true,
+        });
+        for outcome in finished {
+            self.finish(ctx, outcome);
+        }
+        if let Some(outcome) = self.export_task.as_ref().and_then(Task::poll) {
+            self.export_task = None;
+            self.export_ui.status = Some(match &outcome {
+                Ok(done) => done.notice.clone(),
+                Err(e) => format!("⚠ {e}"),
+            });
+            self.finish(ctx, outcome);
         }
         let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
         for tab in &mut self.tabs {
@@ -1169,7 +1357,8 @@ impl eframe::App for WedjatApp {
                 }
             }
             tab.refresh_view();
-            running |= tab.is_running();
+            tab.sync_viewer();
+            running |= tab.is_running() || tab.is_loading();
         }
         if running {
             ctx.request_repaint_after(Duration::from_millis(50));

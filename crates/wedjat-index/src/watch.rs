@@ -14,6 +14,15 @@ use notify_debouncer_full::{DebounceEventResult, Debouncer, RecommendedCache, ne
 use std::path::PathBuf;
 use std::time::Duration;
 
+/// What a watcher saw.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Change {
+    /// These paths changed.
+    Paths(Vec<PathBuf>),
+    /// Too much changed at once to be told apart: the index needs a full update.
+    Everything,
+}
+
 /// Watches folders; changes are reported in batches after things settle. Stops when dropped.
 pub struct Watcher {
     _debouncer: Debouncer<RecommendedWatcher, RecommendedCache>,
@@ -31,10 +40,12 @@ pub fn roots_of(ix: &WedjatIndex) -> Result<Vec<PathBuf>, String> {
 }
 
 /// Starts watching `roots`. `changed` receives the changed paths (deduplicated) about two
-/// seconds after the last change in a burst; `failed` receives watcher errors.
+/// seconds after the last change in a burst; `failed` receives watcher errors. Changes below
+/// `ignore` (the index's own folder, at least) are not reported.
 pub fn watch(
     roots: &[PathBuf],
-    changed: impl Fn(Vec<PathBuf>) + Send + 'static,
+    ignore: Vec<PathBuf>,
+    changed: impl Fn(Change) + Send + 'static,
     failed: impl Fn(String) + Send + 'static,
 ) -> Result<Watcher, String> {
     let mut debouncer = new_debouncer(
@@ -42,12 +53,21 @@ pub fn watch(
         None,
         move |result: DebounceEventResult| match result {
             Ok(events) => {
-                let mut paths: Vec<PathBuf> =
-                    events.into_iter().flat_map(|e| e.event.paths).collect();
+                if events.iter().any(|e| e.event.need_rescan()) {
+                    changed(Change::Everything);
+                    return;
+                }
+                let mut paths: Vec<PathBuf> = events
+                    .into_iter()
+                    // Reading files is no change.
+                    .filter(|e| !e.event.kind.is_access())
+                    .flat_map(|e| e.event.paths)
+                    .filter(|p| !ignore.iter().any(|i| wedjat_walk::path_starts_with(p, i)))
+                    .collect();
                 paths.sort();
                 paths.dedup();
                 if !paths.is_empty() {
-                    changed(paths);
+                    changed(Change::Paths(paths));
                 }
             }
             Err(errors) => {

@@ -35,6 +35,8 @@ pub struct Cli {
     pub copy: CopyOptions,
     /// Use this index or index group (see wedjat-idx) to find candidate files.
     pub index: Option<String>,
+    /// Also search files whose words are not in the index.
+    pub index_check_all: bool,
 }
 
 /// What to do.
@@ -127,7 +129,10 @@ How to match
       --body-items             Add each message body as a separate .txt item
       --keep-html              Search HTML message bodies with their markup
       --index <NAME>           Use an index or index group (see wedjat-idx) to find candidate
-                               files; results are the same as without it, only faster
+                               files. Only files the index knows are found, as they were at its
+                               last update; what it leaves out is reported
+      --index-check-all        Also search files whose words are not in the index (binary and
+                               very large files)
       --threads <N>            Worker threads (default: one per CPU core)
       --method <M>             pipelined (default), inline, sorted[:name|size|modified|depth]
 
@@ -240,6 +245,7 @@ pub fn parse(args: &[String]) -> Result<Action, String> {
         copy_to: None,
         copy: CopyOptions::default(),
         index: None,
+        index_check_all: false,
     };
     let mut locations: Vec<String> = Vec::new();
     let mut show_lines = false;
@@ -556,6 +562,7 @@ pub fn parse(args: &[String]) -> Result<Action, String> {
             "no-keep-times" => cli.copy.keep_times = false,
             "keep-read-only" => cli.copy.keep_read_only = true,
             "index" => cli.index = Some(value()?),
+            "index-check-all" => cli.index_check_all = true,
             "stats" => cli.stats = true,
             "quiet" => cli.quiet = true,
             _ => return Err(format!("unknown option '{arg}' (see --help)")),

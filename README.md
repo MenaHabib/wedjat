@@ -45,8 +45,10 @@ Run `wedjat-cli --help` for every option.
 
 ## Indexes
 
-An index makes repeat searches of the same folders faster. Searches that use an index give the same results as
-searches without one: the index only picks the files worth reading.
+An index makes repeat searches of the same folders faster. It picks the files worth reading, and the search then checks
+them, so every result is a real match. Files that changed since the index was updated, and files whose words it does
+not hold (binary and very large ones), can be missed. Wedjat says how many of the latter there are, and
+`--index-check-all` searches them too.
 
 ```bash
 wedjat-idx create docs ~/Documents

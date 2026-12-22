@@ -7,14 +7,19 @@
 // WITHOUT ANY WARRANTY; see the LICENSE file for details.
 
 //! Copying found files to a folder or into a ZIP file.
+//!
+//! Copies never damage what is there: a found file is never replaced by a copy, files are
+//! written completely before they take the place of an older one, and an existing ZIP file
+//! keeps its contents (the copies are added to it).
 
-use std::collections::{HashMap, HashSet};
+use std::borrow::Borrow;
+use std::collections::HashSet;
 use std::fs::File;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::SystemTime;
-use wedjat_core::{ContainerOptions, FileHit};
+use wedjat_core::{ContainerOptions, FileHit, VirtualItem, VirtualSource, safe_file_name};
 
 /// Where the copies go.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,7 +60,8 @@ pub enum Duplicates {
     /// Add a number: `name (2).ext`.
     #[default]
     Number,
-    /// Replace it (in a ZIP, a number is added instead).
+    /// Replace files that were there before the copy. Found files, and copies made in the
+    /// same run, are not replaced: those get a number. In a ZIP, a number is added instead.
     Overwrite,
     /// Keep the existing file and skip this one.
     Skip,
@@ -92,6 +98,8 @@ impl Default for CopyOptions {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CopySummary {
     pub copied: usize,
+    /// Left out because of [`Duplicates::Skip`], or because the file already is where its
+    /// copy would go.
     pub skipped: usize,
     /// Folders among the results are not copied.
     pub folders: usize,
@@ -206,8 +214,8 @@ fn zip_time(t: SystemTime) -> Option<zip::DateTime> {
 
 /// Copies the found files. `done` counts processed items for progress; setting `cancel` stops
 /// the copy after the current file.
-pub fn copy_found(
-    hits: &[FileHit],
+pub fn copy_found<H: Borrow<FileHit>>(
+    hits: &[H],
     dest: &Destination,
     opts: &CopyOptions,
     cancel: &AtomicBool,
@@ -218,8 +226,15 @@ pub fn copy_found(
     let mut sources: Vec<(Source, PathBuf)> = Vec::new();
     let mut seen: HashSet<PathBuf> = HashSet::new();
     for hit in hits {
+        let hit = hit.borrow();
         if hit.is_dir {
             summary.folders += 1;
+            continue;
+        }
+        // The results may come from a file saved elsewhere.
+        let on_disk = hit.source.as_ref().map_or(&hit.path, |s| &s.container);
+        if let Err(e) = wedjat_core::policy::check(on_disk) {
+            summary.failed.push((hit.path.clone(), e));
             continue;
         }
         match &hit.source {
@@ -255,10 +270,140 @@ pub fn copy_found(
     summary
 }
 
-fn entry_bytes(hit: &FileHit, opts: &CopyOptions) -> Result<(Vec<u8>, String), String> {
-    let src = hit.source.as_ref().ok_or("not a container entry")?;
-    let item = wedjat_core::read_virtual(src, &opts.containers)?;
-    Ok((item.data, item.file_name))
+/// Tells files apart, whatever path leads to them.
+#[cfg(unix)]
+type FileId = (u64, u64);
+#[cfg(not(unix))]
+type FileId = PathBuf;
+
+/// The identity of an existing file (the target, for links).
+fn file_id(path: &Path) -> Option<FileId> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::canonicalize(path).ok()
+    }
+}
+
+/// Whether something is at `path`, even a link that leads nowhere.
+fn taken(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
+/// Calls `each` for every source: files on disk in order, then entries of containers, reading
+/// each container only once. `each` returns false to stop.
+fn for_each_source(
+    sources: &[(Source, PathBuf)],
+    opts: &CopyOptions,
+    cancel: &AtomicBool,
+    mut each: impl FnMut(usize, Option<Result<VirtualItem, String>>) -> bool,
+) {
+    let mut entries: Vec<(usize, &VirtualSource)> = Vec::new();
+    for (i, (source, _)) in sources.iter().enumerate() {
+        match source {
+            Source::Disk(_) => {
+                if cancel.load(Ordering::Relaxed) || !each(i, None) {
+                    return;
+                }
+            }
+            Source::Entry(hit) => match &hit.source {
+                Some(s) => entries.push((i, s)),
+                None => {
+                    if !each(i, Some(Err("not a container entry".into()))) {
+                        return;
+                    }
+                }
+            },
+        }
+    }
+    let wanted: Vec<&VirtualSource> = entries.iter().map(|(_, s)| *s).collect();
+    let stopped = std::cell::Cell::new(false);
+    let stop = || stopped.get() || cancel.load(Ordering::Relaxed);
+    wedjat_core::read_virtual_many(&wanted, &opts.containers, &stop, &mut |n, item| {
+        if !stop() && !each(entries[n].0, Some(item)) {
+            stopped.set(true);
+        }
+    });
+}
+
+/// The relative target of an entry, with every part made a valid file name.
+fn entry_target(rel: &Path, name: &str, structure: Structure) -> PathBuf {
+    if structure == Structure::Flat {
+        return PathBuf::from(safe_file_name(name));
+    }
+    let folder: PathBuf = rel
+        .parent()
+        .into_iter()
+        .flat_map(Path::components)
+        .map(|c| safe_file_name(&c.as_os_str().to_string_lossy()))
+        .collect();
+    folder.join(safe_file_name(name))
+}
+
+fn copy_stream(from: &mut dyn Read, to: &mut dyn Write, cancel: &AtomicBool) -> Result<(), String> {
+    let mut buf = vec![0u8; 1024 * 1024];
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("cancelled".into());
+        }
+        match from.read(&mut buf) {
+            Ok(0) => return Ok(()),
+            Ok(n) => to.write_all(&buf[..n]).map_err(|e| e.to_string())?,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+}
+
+/// Creates a new file with a name of its own in `folder`, to be renamed when complete.
+fn temporary_in(folder: &Path) -> Result<(PathBuf, File), String> {
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+    loop {
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = folder.join(format!(".wedjat-copy-{}-{n}.tmp", std::process::id()));
+        match File::create_new(&path) {
+            Ok(f) => return Ok((path, f)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(format!("{}: {e}", folder.display())),
+        }
+    }
+}
+
+/// Writes `target` completely or not at all, replacing a file already there only when
+/// `replace` is set.
+fn place(
+    target: &Path,
+    replace: bool,
+    fill: impl FnOnce(&mut File) -> Result<(), String>,
+) -> Result<(), String> {
+    let folder = target.parent().unwrap_or(Path::new(""));
+    let (tmp, mut file) = temporary_in(folder)?;
+    let r = fill(&mut file).and_then(|()| {
+        drop(file);
+        if replace {
+            #[cfg(windows)]
+            if let Ok(m) = std::fs::metadata(target)
+                && m.permissions().readonly()
+            {
+                // Windows doesn't replace read-only files.
+                let mut p = m.permissions();
+                #[allow(clippy::permissions_set_readonly_false)]
+                p.set_readonly(false);
+                let _ = std::fs::set_permissions(target, p);
+            }
+        } else if taken(target) {
+            return Err("a file of this name appeared during the copy".into());
+        }
+        std::fs::rename(&tmp, target).map_err(|e| e.to_string())
+    });
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    r
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -272,87 +417,121 @@ fn to_folder(
     summary: &mut CopySummary,
 ) -> Result<(), String> {
     std::fs::create_dir_all(root).map_err(|e| format!("{}: {e}", root.display()))?;
-    for ((source, from), rel) in sources.iter().zip(targets) {
-        if cancel.load(Ordering::Relaxed) {
-            summary.cancelled = true;
-            break;
-        }
+    // Files that must not be replaced: the found files (and the containers of found entries),
+    // and the copies made so far.
+    let mut protected: HashSet<FileId> = sources
+        .iter()
+        .filter_map(|(s, _)| match s {
+            Source::Disk(p) => file_id(p),
+            Source::Entry(hit) => hit.source.as_ref().and_then(|s| file_id(&s.container)),
+        })
+        .collect();
+    for_each_source(sources, opts, cancel, |i, item| {
         done.fetch_add(1, Ordering::Relaxed);
-        let payload = match source {
-            Source::Disk(_) => None,
-            Source::Entry(hit) => match entry_bytes(hit, opts) {
-                Ok(p) => Some(p),
-                Err(e) => {
+        let (source, from) = &sources[i];
+        let item = match item {
+            Some(Err(e)) => {
+                if !cancel.load(Ordering::Relaxed) {
                     summary.failed.push((from.clone(), e));
-                    continue;
                 }
-            },
+                return true;
+            }
+            Some(Ok(item)) => Some(item),
+            None => None,
         };
-        let rel = match &payload {
-            Some((_, name)) if opts.structure == Structure::Flat => PathBuf::from(name),
-            _ => rel.clone(),
+        let rel = match &item {
+            Some(it) => entry_target(&targets[i], &it.file_name, opts.structure),
+            None => targets[i].clone(),
         };
         let mut target = root.join(&rel);
-        if target.exists() {
+        let mut replace = false;
+        if taken(&target) {
+            let there = file_id(&target);
+            let itself =
+                matches!(source, Source::Disk(p) if there.is_some() && there == file_id(p));
+            let replaceable =
+                target.is_file() && there.as_ref().is_some_and(|id| !protected.contains(id));
             match opts.duplicates {
                 Duplicates::Skip => {
                     summary.skipped += 1;
-                    continue;
+                    return true;
                 }
-                Duplicates::Overwrite => {}
-                Duplicates::Number => {
+                Duplicates::Overwrite if itself => {
+                    summary.skipped += 1;
+                    return true;
+                }
+                Duplicates::Overwrite if replaceable => replace = true,
+                Duplicates::Overwrite | Duplicates::Number => {
                     let base = target.clone();
                     target = (2..)
                         .map(|n| numbered(&base, n))
-                        .find(|c| !c.exists())
+                        .find(|c| !taken(c))
                         .unwrap_or(base);
                 }
             }
         }
-        if let Some(parent) = target.parent()
-            && let Err(e) = std::fs::create_dir_all(parent)
-        {
-            summary.failed.push((from.clone(), e.to_string()));
-            continue;
-        }
-        let r = match (source, payload) {
-            (Source::Disk(p), _) => copy_disk_file(p, &target, opts),
-            (Source::Entry(hit), Some((data, _))) => std::fs::write(&target, data)
-                .map_err(|e| e.to_string())
-                .map(|()| {
+        let r = target
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .map_err(|e| e.to_string())
+            .and_then(|()| match (source, item) {
+                (Source::Disk(p), _) => copy_disk_file(p, &target, replace, opts, cancel),
+                (Source::Entry(hit), Some(item)) => {
+                    place(&target, replace, |f| {
+                        f.write_all(&item.data).map_err(|e| e.to_string())
+                    })?;
                     if opts.keep_times
                         && let Some(m) = hit.modified
                     {
                         set_times(&target, Some(m), None, None);
                     }
-                }),
-            (Source::Entry(_), None) => Err("the entry could not be read".into()),
-        };
+                    Ok(())
+                }
+                (Source::Entry(_), None) => Err("the entry could not be read".into()),
+            });
         match r {
-            Ok(()) => summary.copied += 1,
+            Ok(()) => {
+                summary.copied += 1;
+                protected.extend(file_id(&target));
+            }
+            Err(_) if cancel.load(Ordering::Relaxed) => {}
             Err(e) => summary.failed.push((from.clone(), e)),
         }
-    }
+        true
+    });
+    summary.cancelled = cancel.load(Ordering::Relaxed);
     Ok(())
 }
 
-fn copy_disk_file(from: &Path, to: &Path, opts: &CopyOptions) -> Result<(), String> {
-    let meta = std::fs::metadata(from).map_err(|e| e.to_string())?;
-    if to.exists() {
-        // Overwriting: a read-only target cannot be replaced otherwise.
-        if let Ok(m) = std::fs::metadata(to)
-            && m.permissions().readonly()
-        {
-            let mut p = m.permissions();
-            #[allow(clippy::permissions_set_readonly_false)]
-            p.set_readonly(false);
-            let _ = std::fs::set_permissions(to, p);
-        }
+/// Opens an ordinary file for reading; opening a pipe or device could wait forever.
+fn open_file(path: &Path) -> Result<(File, std::fs::Metadata), String> {
+    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("not an ordinary file".into());
     }
-    let mut input = File::open(from).map_err(|e| e.to_string())?;
-    let mut output = File::create(to).map_err(|e| e.to_string())?;
-    io::copy(&mut input, &mut output).map_err(|e| e.to_string())?;
-    drop(output);
+    File::open(path)
+        .map(|f| (f, meta))
+        .map_err(|e| e.to_string())
+}
+
+fn copy_disk_file(
+    from: &Path,
+    to: &Path,
+    replace: bool,
+    opts: &CopyOptions,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    let (mut input, meta) = open_file(from)?;
+    place(to, replace, |output| {
+        #[cfg(unix)]
+        {
+            // A private file's copy is private too. The owner can always change the copy.
+            use std::os::unix::fs::PermissionsExt;
+            let mode = (meta.permissions().mode() & 0o777) | 0o600;
+            let _ = output.set_permissions(std::fs::Permissions::from_mode(mode));
+        }
+        copy_stream(&mut input, output, cancel)
+    })?;
     if opts.keep_times {
         set_times(
             to,
@@ -407,90 +586,168 @@ fn to_zip(
     done: &AtomicUsize,
     summary: &mut CopySummary,
 ) -> Result<(), String> {
-    if let Some(parent) = file.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    let at = |e: &dyn std::fmt::Display| format!("{}: {e}", file.display());
+    let folder = file.parent().unwrap_or(Path::new(""));
+    if !folder.as_os_str().is_empty() {
+        std::fs::create_dir_all(folder).map_err(|e| at(&e))?;
     }
-    let out = File::create(file).map_err(|e| format!("{}: {e}", file.display()))?;
-    let mut zip = zip::ZipWriter::new(out);
-    let mut used: HashMap<String, usize> = HashMap::new();
-    for ((source, from), rel) in sources.iter().zip(targets) {
-        if cancel.load(Ordering::Relaxed) {
-            summary.cancelled = true;
-            break;
-        }
-        done.fetch_add(1, Ordering::Relaxed);
-        let (data, modified, rel) = match source {
-            Source::Disk(p) => (
-                None,
-                std::fs::metadata(p).ok().and_then(|m| m.modified().ok()),
-                rel.clone(),
-            ),
-            Source::Entry(hit) => match entry_bytes(hit, opts) {
-                Ok((data, name)) => {
-                    let rel = if opts.structure == Structure::Flat {
-                        PathBuf::from(name)
-                    } else {
-                        rel.clone()
-                    };
-                    (Some(data), hit.modified, rel)
-                }
-                Err(e) => {
-                    summary.failed.push((from.clone(), e));
-                    continue;
-                }
-            },
-        };
-        let mut name = rel
-            .components()
-            .map(|c| c.as_os_str().to_string_lossy().into_owned())
-            .collect::<Vec<_>>()
-            .join("/");
-        let key = name.to_lowercase();
-        if let Some(count) = used.get(&key).copied() {
-            if opts.duplicates == Duplicates::Skip {
-                summary.skipped += 1;
-                continue;
-            }
-            let n = count + 1;
-            used.insert(key, n);
-            name = numbered(Path::new(&name), n)
-                .to_string_lossy()
-                .replace('\\', "/");
-            used.insert(name.to_lowercase(), 1);
-        } else {
-            used.insert(key, 1);
-        }
-        let mut options = zip::write::SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Deflated)
-            .large_file(true);
-        if opts.keep_times
-            && let Some(t) = modified.and_then(zip_time)
-        {
-            options = options.last_modified_time(t);
-        }
-        let r = (|| -> Result<(), String> {
-            zip.start_file(name.clone(), options)
+    let mut used: HashSet<String> = HashSet::new();
+    let exists = taken(file);
+    if exists {
+        // Checked before anything is written: only a real ZIP file is added to.
+        let (f, _) = open_file(file).map_err(|e| at(&e))?;
+        let archive = zip::ZipArchive::new(f).map_err(|e| {
+            at(&format!(
+                "already exists and is not a ZIP file, so it was left as it is ({e})"
+            ))
+        })?;
+        used.extend(
+            archive
+                .file_names()
+                .filter_map(Result::ok)
+                .map(|n| n.to_lowercase()),
+        );
+    }
+    // Everything is written to a new file, which takes the final name when it is complete.
+    let (tmp, mut out) = temporary_in(folder)?;
+    let r = (|| -> Result<bool, String> {
+        let mut zip = if exists {
+            let (mut old, _) = open_file(file)?;
+            copy_stream(&mut old, &mut out, cancel)?;
+            drop(out);
+            let rw = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&tmp)
                 .map_err(|e| e.to_string())?;
-            match (data, source) {
-                (Some(d), _) => zip.write_all(&d).map_err(|e| e.to_string())?,
-                (None, Source::Disk(p)) => {
-                    let mut f = File::open(p).map_err(|e| e.to_string())?;
-                    io::copy(&mut f, &mut zip).map_err(|e| e.to_string())?;
+            zip::ZipWriter::new_append(rw).map_err(|e| e.to_string())?
+        } else {
+            zip::ZipWriter::new(out)
+        };
+        let mut broken = None;
+        for_each_source(sources, opts, cancel, |i, item| {
+            done.fetch_add(1, Ordering::Relaxed);
+            match add_to_zip(
+                &mut zip,
+                &sources[i],
+                &targets[i],
+                item,
+                &mut used,
+                opts,
+                cancel,
+            ) {
+                Ok(true) => summary.copied += 1,
+                Ok(false) => summary.skipped += 1,
+                Err(_) if cancel.load(Ordering::Relaxed) => {}
+                Err((e, usable)) => {
+                    summary.failed.push((sources[i].1.clone(), e.clone()));
+                    if !usable {
+                        broken = Some(e);
+                        return false;
+                    }
                 }
-                (None, Source::Entry(_)) => {}
             }
+            true
+        });
+        if let Some(e) = broken {
+            summary.copied = 0;
+            return Err(e);
+        }
+        zip.finish()
+            .and_then(|f| f.sync_all().map_err(Into::into))
+            .map_err(|e| e.to_string())?;
+        Ok(summary.copied > 0)
+    })();
+    summary.cancelled = cancel.load(Ordering::Relaxed);
+    match r {
+        Ok(true) => std::fs::rename(&tmp, file).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            summary.copied = 0;
+            at(&e)
+        }),
+        // Nothing was added.
+        Ok(false) => {
+            let _ = std::fs::remove_file(&tmp);
             Ok(())
-        })();
-        match r {
-            Ok(()) => summary.copied += 1,
-            Err(e) => summary.failed.push((from.clone(), e)),
+        }
+        Err(_) if summary.cancelled => {
+            let _ = std::fs::remove_file(&tmp);
+            summary.copied = 0;
+            Ok(())
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            Err(at(&e))
         }
     }
-    zip.finish()
-        .map_err(|e| format!("{}: {e}", file.display()))?;
-    Ok(())
+}
+
+/// Adds one source to the ZIP. Returns whether it was added (false: skipped). An error says
+/// whether the ZIP can still be used.
+fn add_to_zip(
+    zip: &mut zip::ZipWriter<File>,
+    (source, _): &(Source, PathBuf),
+    rel: &Path,
+    item: Option<Result<VirtualItem, String>>,
+    used: &mut HashSet<String>,
+    opts: &CopyOptions,
+    cancel: &AtomicBool,
+) -> Result<bool, (String, bool)> {
+    let usable = |e: String| (e, true);
+    let item = item.transpose().map_err(usable)?;
+    let (rel, modified, input) = match (source, &item) {
+        (Source::Disk(p), _) => {
+            let (f, meta) = open_file(p).map_err(usable)?;
+            (rel.to_path_buf(), meta.modified().ok(), Some(f))
+        }
+        (Source::Entry(hit), Some(it)) => (
+            entry_target(rel, &it.file_name, opts.structure),
+            hit.modified,
+            None,
+        ),
+        (Source::Entry(_), None) => return Err(usable("the entry could not be read".into())),
+    };
+    let base = rel
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("/");
+    let mut name = base.clone();
+    if used.contains(&name.to_lowercase()) {
+        if opts.duplicates == Duplicates::Skip {
+            return Ok(false);
+        }
+        name = (2..)
+            .map(|n| {
+                numbered(Path::new(&base), n)
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .find(|n| !used.contains(&n.to_lowercase()))
+            .unwrap_or(base);
+    }
+    let mut options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated)
+        .large_file(true);
+    if opts.keep_times
+        && let Some(t) = modified.and_then(zip_time)
+    {
+        options = options.last_modified_time(t);
+    }
+    zip.start_file(name.clone(), options)
+        .map_err(|e| (e.to_string(), false))?;
+    let r = match (input, item) {
+        (Some(mut f), _) => copy_stream(&mut f, zip, cancel),
+        (None, Some(it)) => zip.write_all(&it.data).map_err(|e| e.to_string()),
+        (None, None) => Ok(()),
+    };
+    if let Err(e) = r {
+        // Take the half-written entry out again.
+        let usable = zip.abort_file().is_ok();
+        return Err((e, usable));
+    }
+    used.insert(name.to_lowercase());
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -525,6 +782,50 @@ mod tests {
             numbered(Path::new("d/x.txt"), 2),
             PathBuf::from("d/x (2).txt")
         );
+    }
+
+    #[test]
+    fn found_files_are_never_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        std::fs::create_dir(d.join("sub")).unwrap();
+        std::fs::write(d.join("x.txt"), "one").unwrap();
+        std::fs::write(d.join("sub/x.txt"), "two").unwrap();
+        std::fs::write(d.join("y.txt"), "old").unwrap();
+        std::fs::write(d.join("sub/y.txt"), "new").unwrap();
+        let hits = vec![
+            hit(&d.join("sub/x.txt")),
+            hit(&d.join("x.txt")),
+            hit(&d.join("sub/y.txt")),
+        ];
+        let opts = CopyOptions {
+            duplicates: Duplicates::Overwrite,
+            ..CopyOptions::default()
+        };
+        let (cancel, done) = (AtomicBool::new(false), AtomicUsize::new(0));
+        let s = copy_found(&hits, &Destination::Folder(d.into()), &opts, &cancel, &done);
+        let read = |p: &str| std::fs::read_to_string(d.join(p)).unwrap();
+        assert_eq!((s.copied, s.skipped, s.failed.len()), (2, 1, 0));
+        assert_eq!(read("x.txt"), "one");
+        assert_eq!(read("x (2).txt"), "two");
+        assert_eq!(read("y.txt"), "new");
+        // A ZIP keeps what it has; another file is not taken for one.
+        let zip = Destination::Zip(d.join("found.zip"));
+        for _ in 0..2 {
+            let s = copy_found(&hits[..1], &zip, &opts, &cancel, &done);
+            assert_eq!(s.copied, 1);
+        }
+        let archive = zip::ZipArchive::new(File::open(d.join("found.zip")).unwrap()).unwrap();
+        assert_eq!(archive.len(), 2);
+        let s = copy_found(
+            &hits[..1],
+            &Destination::Zip(d.join("y.txt")),
+            &opts,
+            &cancel,
+            &done,
+        );
+        assert_eq!((s.copied, s.failed.len()), (0, 1));
+        assert_eq!(read("y.txt"), "new");
     }
 
     #[test]

@@ -13,7 +13,6 @@
 //! sends its arguments with the token.
 
 use serde::{Deserialize, Serialize};
-use std::hash::{BuildHasher, Hasher};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
@@ -59,19 +58,16 @@ pub struct Launch {
     pub cwd: PathBuf,
 }
 
-fn random_token() -> String {
-    let mut s = String::new();
-    for _ in 0..4 {
-        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-        h.write_u128(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos()),
-        );
-        h.write_u32(std::process::id());
-        s.push_str(&format!("{:016x}", h.finish()));
-    }
-    s
+/// 32 random bytes from the operating system.
+fn random_token() -> Option<String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).ok()?;
+    Some(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Compares without telling, by the time it takes, how much was right.
+fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |d, (x, y)| d | (x ^ y)) == 0
 }
 
 /// Sends the arguments to a running window. Returns true when it accepted them.
@@ -125,8 +121,13 @@ impl Drop for Listener {
 }
 
 fn write_private(path: &PathBuf, text: &str) -> std::io::Result<()> {
+    // A new file: an existing one would keep its permissions.
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
     let mut opts = std::fs::OpenOptions::new();
-    opts.create(true).write(true).truncate(true);
+    opts.create_new(true).write(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -141,7 +142,7 @@ pub fn listen() -> Option<Listener> {
     std::fs::create_dir_all(&dir).ok()?;
     let listener = TcpListener::bind(("127.0.0.1", 0)).ok()?;
     let port = listener.local_addr().ok()?.port();
-    let token = random_token();
+    let token = random_token()?;
     let file = dir.join(INSTANCE_FILE);
     let inst = serde_json::to_string(&Instance {
         port,
@@ -164,7 +165,7 @@ pub fn listen() -> Option<Listener> {
                 continue;
             }
             match serde_json::from_str::<Request>(&line) {
-                Ok(req) if req.token == expected => {
+                Ok(req) if same(&req.token, &expected) => {
                     let _ = writer.write_all(b"ok\n");
                     if tx
                         .send(Launch {

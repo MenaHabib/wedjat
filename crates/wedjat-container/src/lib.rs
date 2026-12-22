@@ -136,6 +136,9 @@ pub struct Options {
     pub strip_html: bool,
     /// Entries larger than this are listed but their contents are not read.
     pub max_entry_bytes: u64,
+    /// Most bytes unpacked from one container altogether; entries after that are listed but not
+    /// read. Stops small files that unpack to enormous ones.
+    pub max_total_bytes: u64,
 }
 
 impl Default for Options {
@@ -146,6 +149,26 @@ impl Default for Options {
             body_items: false,
             strip_html: true,
             max_entry_bytes: 256 * 1024 * 1024,
+            max_total_bytes: 16 * 1024 * 1024 * 1024,
+        }
+    }
+}
+
+/// How the caller steers reading a container.
+#[derive(Clone, Copy)]
+pub struct Control<'a> {
+    /// Whether an entry's contents are wanted, from its path inside the container. Entries that
+    /// are not wanted are listed without being unpacked.
+    pub need: &'a dyn Fn(&str) -> bool,
+    /// Whether to stop as soon as possible.
+    pub stop: &'a dyn Fn() -> bool,
+}
+
+impl Default for Control<'_> {
+    fn default() -> Self {
+        Control {
+            need: &|_| true,
+            stop: &|| false,
         }
     }
 }
@@ -162,8 +185,11 @@ pub struct Item {
     pub is_dir: bool,
     /// Contents (empty for folders and for entries over the size limit).
     pub data: Vec<u8>,
-    /// Whether `data` holds the full contents.
+    /// Whether `data` can be searched: the full contents, or (with `problem` set) as much of a
+    /// damaged entry as could be read.
     pub complete: bool,
+    /// Why the contents are missing or cut short, when something was wrong.
+    pub problem: Option<String>,
     /// Whether this is a mail message (headers and body as plain text) rather than a file.
     pub message: bool,
 }
@@ -176,19 +202,19 @@ pub fn for_each(
     bytes: &[u8],
     path: Option<&Path>,
     opts: &Options,
+    ctl: Control<'_>,
     visit: &mut dyn FnMut(Item) -> bool,
 ) -> Result<(), String> {
     let run = || match kind {
-        Kind::Zip => archives::zip(bytes, opts, visit),
-        Kind::SevenZip => archives::seven_zip(bytes, opts, visit),
-        Kind::Tar => archives::tar(bytes, opts, visit),
+        Kind::Zip => archives::zip(bytes, opts, ctl, visit),
+        Kind::SevenZip => archives::seven_zip(bytes, opts, ctl, visit),
+        Kind::Tar => archives::tar(&mut { bytes }, opts, ctl, visit),
         Kind::TarGz | Kind::TarBz2 | Kind::TarXz => {
-            let data = archives::decompress(kind, bytes, opts.max_entry_bytes.saturating_mul(4))?;
-            archives::tar(&data, opts, visit)
+            archives::tar(&mut *archives::unpacker(kind, bytes)?, opts, ctl, visit)
         }
-        Kind::Gz | Kind::Bz2 | Kind::Xz => archives::single(kind, bytes, path, opts, visit),
+        Kind::Gz | Kind::Bz2 | Kind::Xz => archives::single(kind, bytes, path, opts, ctl, visit),
         Kind::Eml => mail::eml(bytes, opts, visit),
-        Kind::Mbox => mail::mbox(bytes, opts, visit),
+        Kind::Mbox => mail::mbox(bytes, opts, ctl.stop, visit),
         Kind::Msg => mail::msg(bytes, opts, visit),
         Kind::Pst => match path {
             Some(p) => mail::pst(p, opts, visit),
@@ -204,53 +230,130 @@ pub fn for_each(
 /// Finds one item by following `chain`: the item path inside the outer container, then inside
 /// each nested container. Used to open or view an item found by a search.
 pub fn find(path: &Path, chain: &[String], opts: &Options) -> Result<Item, String> {
-    let mut bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut kind = Kind::for_path(path).ok_or("not a container")?;
-    let mut disk_path = Some(path.to_path_buf());
-    let mut found: Option<Item> = None;
-    for (level, inner) in chain.iter().enumerate() {
-        let mut hit: Option<Item> = None;
-        let wanted = inner.clone();
-        for_each(kind, &bytes, disk_path.as_deref(), opts, &mut |item| {
-            if item.inner == wanted {
-                hit = Some(item);
-                false
-            } else {
-                true
-            }
-        })?;
-        let item = hit.ok_or_else(|| format!("'{inner}' was not found in the container"))?;
-        if level + 1 < chain.len() {
-            kind = Kind::for_name(&item.name).ok_or("nested item is not a container")?;
-            bytes = item.data.clone();
-            disk_path = None;
-        }
-        found = Some(item);
-    }
-    found.ok_or_else(|| "empty item path".into())
+    let mut found = Err("empty item path".to_string());
+    find_many(path, &[chain], opts, &|| false, &mut |_, r| found = r)?;
+    found
 }
 
-/// Converts a DOS/ZIP date-time (local time, no zone) to an approximate `SystemTime` (UTC).
-pub(crate) fn civil_to_system(
-    y: i64,
-    mo: u32,
-    d: u32,
-    h: u32,
-    mi: u32,
-    s: u32,
-) -> Option<SystemTime> {
-    // Days from 1970-01-01 (proleptic Gregorian calendar).
-    let y = if mo <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let mp = (i64::from(mo) + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + i64::from(d) - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    let secs = days * 86_400 + i64::from(h) * 3600 + i64::from(mi) * 60 + i64::from(s);
-    u64::try_from(secs)
-        .ok()
-        .map(|s| SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(s))
+/// Finds several items of one container file, reading the file only once. `visit` receives each
+/// chain's position in `chains` with its item (or why it was not found), in the order they are
+/// met in the container.
+pub fn find_many(
+    path: &Path,
+    chains: &[&[String]],
+    opts: &Options,
+    stop: &dyn Fn() -> bool,
+    visit: &mut dyn FnMut(usize, Result<Item, String>),
+) -> Result<(), String> {
+    let kind = Kind::for_path(path).ok_or("not a container")?;
+    let bytes = if kind == Kind::Pst {
+        Vec::new()
+    } else {
+        std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?
+    };
+    let mut wanted: Vec<usize> = Vec::new();
+    for (i, c) in chains.iter().enumerate() {
+        if c.is_empty() {
+            visit(i, Err("empty item path".into()));
+        } else {
+            wanted.push(i);
+        }
+    }
+    let mut left: std::collections::HashSet<usize> = wanted.iter().copied().collect();
+    let r = find_level(
+        kind,
+        &bytes,
+        Some(path),
+        chains,
+        &wanted,
+        0,
+        opts,
+        stop,
+        &mut left,
+        visit,
+    );
+    let mut missing: Vec<usize> = left.into_iter().collect();
+    missing.sort_unstable();
+    for i in missing {
+        let name = chains[i].last().map_or("", String::as_str);
+        visit(
+            i,
+            Err(match &r {
+                Err(e) => e.clone(),
+                Ok(()) => format!("'{name}' was not found in the container"),
+            }),
+        );
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn find_level(
+    kind: Kind,
+    bytes: &[u8],
+    disk: Option<&Path>,
+    chains: &[&[String]],
+    wanted: &[usize],
+    level: usize,
+    opts: &Options,
+    stop: &dyn Fn() -> bool,
+    left: &mut std::collections::HashSet<usize>,
+    visit: &mut dyn FnMut(usize, Result<Item, String>),
+) -> Result<(), String> {
+    let mut by_name: std::collections::HashMap<&str, Vec<usize>> = std::collections::HashMap::new();
+    for &i in wanted {
+        by_name
+            .entry(chains[i][level].as_str())
+            .or_default()
+            .push(i);
+    }
+    let names: std::collections::HashSet<&str> = by_name.keys().copied().collect();
+    let ctl = Control {
+        need: &|inner| names.contains(inner),
+        stop,
+    };
+    let mut inner_error = None;
+    for_each(kind, bytes, disk, opts, ctl, &mut |item| {
+        // The first item of a name is the one a search reports first; later ones are skipped.
+        let Some(ids) = by_name.remove(item.inner.as_str()) else {
+            return !by_name.is_empty() && !stop();
+        };
+        let (here, deeper): (Vec<usize>, Vec<usize>) =
+            ids.into_iter().partition(|&i| chains[i].len() == level + 1);
+        if !deeper.is_empty() {
+            let r = match Kind::for_name(&item.name) {
+                Some(k) if k != Kind::Pst => find_level(
+                    k,
+                    &item.data,
+                    None,
+                    chains,
+                    &deeper,
+                    level + 1,
+                    opts,
+                    stop,
+                    left,
+                    visit,
+                ),
+                _ => Err("the nested item is not a container".into()),
+            };
+            if let Err(e) = r {
+                inner_error.get_or_insert(e);
+            }
+        }
+        for i in here {
+            left.remove(&i);
+            visit(i, Ok(item.clone()));
+        }
+        !by_name.is_empty() && !stop()
+    })?;
+    inner_error.map_or(Ok(()), Err)
+}
+
+/// Converts a DOS/ZIP date-time, which is local time without a zone, to a `SystemTime`.
+pub(crate) fn civil_to_system(y: i16, mo: i8, d: i8, h: i8, mi: i8, s: i8) -> Option<SystemTime> {
+    let dt = jiff::civil::DateTime::new(y, mo, d, h, mi, s.min(59), 0).ok()?;
+    let zoned = dt.to_zoned_datetime(jiff::tz::TimeZone::system()).ok()?;
+    SystemTime::try_from(zoned.timestamp()).ok()
 }
 
 #[cfg(test)]
@@ -285,7 +388,11 @@ mod tests {
     #[test]
     fn civil_dates() {
         let t = civil_to_system(2024, 2, 29, 12, 0, 0).unwrap();
-        let secs = t.duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs();
-        assert_eq!(secs, 1_709_208_000);
+        let back = jiff::Timestamp::try_from(t)
+            .unwrap()
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
+            .datetime();
+        assert_eq!(back, jiff::civil::date(2024, 2, 29).at(12, 0, 0, 0));
+        assert!(civil_to_system(2024, 2, 30, 0, 0, 0).is_none());
     }
 }

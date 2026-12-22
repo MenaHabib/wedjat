@@ -7,8 +7,10 @@
 // WITHOUT ANY WARRANTY; see the LICENSE file for details.
 
 //! Getting results out: the Export dialog (clipboard or file, built-in formats or an XSLT
-//! stylesheet), printing through the system browser, and copying found files.
+//! stylesheet), printing through the system browser, and copying found files. The work is
+//! done in the background.
 
+use crate::background::Done;
 use crate::platform;
 use egui::{ComboBox, RichText, Ui};
 use std::path::PathBuf;
@@ -19,13 +21,25 @@ use wedjat_core::{FileHit, Message, Stats};
 use wedjat_report::copy::{CopyOptions, CopySummary, Destination, Duplicates, Structure};
 use wedjat_report::{ExportOptions, Field, Format, Layout, OutputEncoding, Report};
 
-/// The results an export or copy works on.
-pub struct Results<'a> {
-    pub all: Vec<&'a FileHit>,
-    pub selected: Vec<&'a FileHit>,
-    pub messages: &'a [Message],
+/// The results an export or copy works on (shared with the tab, not copied).
+pub struct Results {
+    pub hits: Vec<Arc<FileHit>>,
+    pub messages: Vec<Message>,
     pub stats: Stats,
     pub containers: wedjat_core::ContainerOptions,
+}
+
+/// How many results there are to export or copy.
+#[derive(Clone, Copy)]
+pub struct Counts {
+    pub shown: usize,
+    pub selected: usize,
+}
+
+/// Where an export goes.
+pub enum Target {
+    Clipboard,
+    File(PathBuf),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +49,7 @@ enum Kind {
 }
 
 /// State of the Export dialog.
+#[derive(Clone)]
 pub struct ExportUi {
     pub open: bool,
     report: Report,
@@ -45,8 +60,8 @@ pub struct ExportUi {
     columns: Vec<Field>,
     header: bool,
     surrounding: bool,
-    selected_only: bool,
-    status: Option<String>,
+    pub selected_only: bool,
+    pub status: Option<String>,
 }
 
 impl Default for ExportUi {
@@ -113,22 +128,31 @@ impl ExportUi {
         }
     }
 
-    fn render(&self, r: &Results<'_>, encoding: Option<OutputEncoding>) -> Result<Vec<u8>, String> {
-        let hits: Vec<FileHit> = if self.selected_only {
-            &r.selected
-        } else {
-            &r.all
+    /// Exports the results with these settings.
+    pub fn export(&self, r: &Results, target: &Target) -> Result<Done, String> {
+        match target {
+            Target::Clipboard => {
+                let bytes = self.render(r, Some(OutputEncoding::Utf8))?;
+                Ok(Done {
+                    notice: "Copied to the clipboard".into(),
+                    clipboard: Some(String::from_utf8_lossy(&bytes).into_owned()),
+                })
+            }
+            Target::File(path) => {
+                wedjat_core::paths::write_atomic(path, &self.render(r, None)?)?;
+                Ok(Done::say(format!("Saved {}", path.display())))
+            }
         }
-        .iter()
-        .map(|h| (*h).clone())
-        .collect();
+    }
+
+    fn render(&self, r: &Results, encoding: Option<OutputEncoding>) -> Result<Vec<u8>, String> {
         match self.kind {
             Kind::Builtin(format) => {
                 let mut opts = self.options(format);
                 if let Some(e) = encoding {
                     opts.encoding = e;
                 }
-                wedjat_report::export_all(Vec::new(), opts, &hits, r.messages, &r.stats)
+                wedjat_report::export_all(Vec::new(), opts, &r.hits, &r.messages, &r.stats)
                     .map_err(|e| e.to_string())
             }
             Kind::Xslt => {
@@ -142,8 +166,8 @@ impl ExportUi {
                     Vec::new(),
                     opts,
                     &sheet,
-                    &hits,
-                    r.messages,
+                    &r.hits,
+                    &r.messages,
                     &r.stats,
                 )
             }
@@ -153,7 +177,7 @@ impl ExportUi {
 
 /// Prints the results: writes an HTML report that opens the print dialog (with preview) in the
 /// system browser.
-pub fn print(r: &Results<'_>, report: Report) -> Result<PathBuf, String> {
+pub fn print(r: &Results, report: Report) -> Result<Done, String> {
     let opts = ExportOptions {
         format: Format::Html,
         report,
@@ -161,30 +185,40 @@ pub fn print(r: &Results<'_>, report: Report) -> Result<PathBuf, String> {
         columns: Field::DEFAULT.to_vec(),
         ..ExportOptions::default()
     };
-    let hits: Vec<FileHit> = r.all.iter().map(|h| (*h).clone()).collect();
-    let bytes = wedjat_report::export_all(Vec::new(), opts, &hits, r.messages, &r.stats)
+    let bytes = wedjat_report::export_all(Vec::new(), opts, &r.hits, &r.messages, &r.stats)
         .map_err(|e| e.to_string())?;
-    let path = std::env::temp_dir().join(format!("wedjat-print-{}.html", std::process::id()));
+    let path = wedjat_core::paths::private_temp_dir()?.join("print.html");
     std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
     platform::open(&path)?;
-    Ok(path)
+    Ok(Done::say(format!(
+        "Opened the print view in your browser ({})",
+        path.display()
+    )))
 }
 
-/// Draws the Export dialog.
-pub fn export_window(ctx: &egui::Context, ui_state: &mut ExportUi, results: &Results<'_>) {
+/// Draws the Export dialog; returns where to export to when the user asks for it.
+pub fn export_window(
+    ctx: &egui::Context,
+    ui_state: &mut ExportUi,
+    counts: Counts,
+    busy: bool,
+) -> Option<Target> {
     if !ui_state.open {
-        return;
+        return None;
     }
     let mut open = true;
+    let mut target = None;
     egui::Window::new("Export results")
         .collapsible(false)
         .resizable(false)
         .open(&mut open)
-        .show(ctx, |ui| export_body(ui, ui_state, results));
+        .show(ctx, |ui| target = export_body(ui, ui_state, counts, busy));
     ui_state.open = open;
+    target
 }
 
-fn export_body(ui: &mut Ui, s: &mut ExportUi, r: &Results<'_>) {
+fn export_body(ui: &mut Ui, s: &mut ExportUi, counts: Counts, busy: bool) -> Option<Target> {
+    let mut target = None;
     egui::Grid::new("export_grid")
         .num_columns(2)
         .spacing([14.0, 8.0])
@@ -311,32 +345,28 @@ fn export_body(ui: &mut Ui, s: &mut ExportUi, r: &Results<'_>) {
             ui.vertical(|ui| {
                 ui.checkbox(&mut s.surrounding, "Surrounding lines (text format)");
                 ui.add_enabled(
-                    !r.selected.is_empty(),
+                    counts.selected > 0,
                     egui::Checkbox::new(
                         &mut s.selected_only,
-                        format!("Only the {} selected", r.selected.len()),
+                        format!("Only the {} selected", counts.selected),
                     ),
                 );
             });
             ui.end_row();
         });
-    if r.selected.is_empty() {
+    if counts.selected == 0 {
         s.selected_only = false;
     }
     ui.add_space(8.0);
     ui.horizontal(|ui| {
-        if ui.button("📋 Copy to clipboard").clicked() {
-            match s.render(r, Some(OutputEncoding::Utf8)) {
-                Ok(bytes) => {
-                    ui.ctx()
-                        .copy_text(String::from_utf8_lossy(&bytes).into_owned());
-                    s.status = Some("Copied to the clipboard".into());
-                }
-                Err(e) => s.status = Some(format!("⚠ {e}")),
-            }
+        if ui
+            .add_enabled(!busy, egui::Button::new("📋 Copy to clipboard"))
+            .clicked()
+        {
+            target = Some(Target::Clipboard);
         }
         if ui
-            .add(crate::theme::primary_button("💾 Save to file…"))
+            .add_enabled(!busy, crate::theme::primary_button("💾 Save to file…"))
             .clicked()
         {
             let ext = match s.kind {
@@ -348,20 +378,17 @@ fn export_body(ui: &mut Ui, s: &mut ExportUi, r: &Results<'_>) {
                 .set_file_name(format!("results.{ext}"))
                 .save_file()
             {
-                s.status = Some(
-                    match s.render(r, None).and_then(|bytes| {
-                        std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))
-                    }) {
-                        Ok(()) => format!("Saved {}", path.display()),
-                        Err(e) => format!("⚠ {e}"),
-                    },
-                );
+                target = Some(Target::File(path));
             }
+        }
+        if busy {
+            ui.spinner();
         }
     });
     if let Some(st) = &s.status {
         ui.label(RichText::new(st).small());
     }
+    target
 }
 
 /// A copy running in the background.
@@ -377,12 +404,32 @@ impl CopyJob {
         self.cancel.store(true, Ordering::Relaxed);
     }
 
-    /// The summary once the copy has finished.
-    pub fn poll(&mut self) -> Option<CopySummary> {
-        if self.handle.as_ref().is_some_and(JoinHandle::is_finished) {
-            return self.handle.take().and_then(|h| h.join().ok());
+    /// Copies in the background.
+    pub fn start(r: Results, dest: Destination, mut opts: CopyOptions) -> Self {
+        opts.containers = r.containers;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let done = Arc::new(AtomicUsize::new(0));
+        let total = r.hits.len();
+        let (c, d) = (cancel.clone(), done.clone());
+        let handle = std::thread::spawn(move || {
+            wedjat_report::copy::copy_found(&r.hits, &dest, &opts, &c, &d)
+        });
+        CopyJob {
+            handle: Some(handle),
+            cancel,
+            done,
+            total,
         }
-        None
+    }
+
+    /// The outcome once the copy has finished.
+    pub fn poll(&mut self) -> Option<Result<CopySummary, String>> {
+        let handle = self.handle.take_if(|h| h.is_finished())?;
+        Some(
+            handle
+                .join()
+                .map_err(|_| "copying stopped unexpectedly".into()),
+        )
     }
 }
 
@@ -393,7 +440,7 @@ pub struct CopyUi {
     dest: String,
     zip: bool,
     opts: CopyOptions,
-    selected_only: bool,
+    pub selected_only: bool,
 }
 
 /// Describes a finished copy for the status bar.
@@ -419,8 +466,12 @@ pub fn describe(s: &CopySummary) -> String {
     text
 }
 
-/// Draws the Copy dialog; returns a started job when the user presses Copy.
-pub fn copy_window(ctx: &egui::Context, s: &mut CopyUi, r: &Results<'_>) -> Option<CopyJob> {
+/// Draws the Copy dialog; returns what to do when the user presses Copy.
+pub fn copy_window(
+    ctx: &egui::Context,
+    s: &mut CopyUi,
+    counts: Counts,
+) -> Option<(Destination, CopyOptions)> {
     if !s.open {
         return None;
     }
@@ -498,29 +549,30 @@ pub fn copy_window(ctx: &egui::Context, s: &mut CopyUi, r: &Results<'_>) -> Opti
                             "For items inside archives or mail, copy the archive or mail file",
                         );
                         ui.add_enabled(
-                            !r.selected.is_empty(),
+                            counts.selected > 0,
                             egui::Checkbox::new(
                                 &mut s.selected_only,
-                                format!("Only the {} selected", r.selected.len()),
+                                format!("Only the {} selected", counts.selected),
                             ),
                         );
                     });
                     ui.end_row();
                 });
-            if r.selected.is_empty() {
+            if counts.selected == 0 {
                 s.selected_only = false;
             }
-            let items: Vec<FileHit> = if s.selected_only { &r.selected } else { &r.all }
-                .iter()
-                .map(|h| (*h).clone())
-                .collect();
+            let items = if s.selected_only {
+                counts.selected
+            } else {
+                counts.shown
+            };
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                let ready = !s.dest.trim().is_empty() && !items.is_empty();
+                let ready = !s.dest.trim().is_empty() && items > 0;
                 if ui
                     .add_enabled(
                         ready,
-                        crate::theme::primary_button(&format!("Copy {} item(s)", items.len())),
+                        crate::theme::primary_button(&format!("Copy {items} item(s)")),
                     )
                     .clicked()
                 {
@@ -537,21 +589,7 @@ pub fn copy_window(ctx: &egui::Context, s: &mut CopyUi, r: &Results<'_>) -> Opti
                     } else {
                         Destination::Folder(path)
                     };
-                    let mut opts = s.opts.clone();
-                    opts.containers = r.containers.clone();
-                    let cancel = Arc::new(AtomicBool::new(false));
-                    let done = Arc::new(AtomicUsize::new(0));
-                    let total = items.len();
-                    let (c, d) = (cancel.clone(), done.clone());
-                    let handle = std::thread::spawn(move || {
-                        wedjat_report::copy::copy_found(&items, &dest, &opts, &c, &d)
-                    });
-                    job = Some(CopyJob {
-                        handle: Some(handle),
-                        cancel,
-                        done,
-                        total,
-                    });
+                    job = Some((dest, s.opts.clone()));
                 }
             });
         });

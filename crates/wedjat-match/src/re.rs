@@ -9,6 +9,20 @@
 //! A regular expression backed either by the linear-time `regex` engine ("classic" syntax)
 //! or by `fancy-regex` (Perl-style syntax with look-around and back-references).
 
+thread_local! {
+    static LIMIT_HIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(crate) fn note_limit() {
+    LIMIT_HIT.with(|c| c.set(true));
+}
+
+/// Whether a regular expression gave up (it needed too many steps) in a match made by this
+/// thread since the last call. Its results may then be incomplete.
+pub fn take_limit_hit() -> bool {
+    LIMIT_HIT.with(|c| c.replace(false))
+}
+
 #[derive(Debug, Clone)]
 pub(crate) enum Re {
     Std(regex::Regex),
@@ -48,7 +62,10 @@ impl Re {
     pub(crate) fn is_match(&self, text: &str) -> bool {
         match self {
             Re::Std(r) => r.is_match(text),
-            Re::Fancy(r) => r.is_match(text).unwrap_or(false),
+            Re::Fancy(r) => r.is_match(text).unwrap_or_else(|_| {
+                note_limit();
+                false
+            }),
         }
     }
 
@@ -63,7 +80,12 @@ impl Re {
                 }
             }
             Re::Fancy(r) => {
-                for m in r.find_iter(text).flatten() {
+                for m in r.find_iter(text) {
+                    // The engine gives up on expressions that need too many steps.
+                    let Ok(m) = m else {
+                        note_limit();
+                        break;
+                    };
                     if m.end() > m.start() {
                         out.push((m.start() + offset, m.end() + offset));
                     }

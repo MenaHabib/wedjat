@@ -84,10 +84,74 @@ impl Resolved {
     pub fn is_excluded(&self, path: &Path) -> bool {
         self.excludes.iter().any(|e| path_starts_with(path, e))
     }
+
+    /// Whether a walk of these locations would report `path`, decided from the path alone.
+    /// Used for items known from elsewhere (an index), which are not walked to.
+    pub fn accepts(&self, path: &Path, is_dir: bool, subfolders: bool) -> bool {
+        if self.is_excluded(path) || !self.rules.permits_real(path) {
+            return false;
+        }
+        self.roots.iter().any(|root| {
+            let Some(rel) = relative_to(path, &root.base) else {
+                return false;
+            };
+            if rel.is_empty() {
+                // The location itself: reported when it is a file.
+                return !is_dir && root.parts.is_empty() && self.only_under.is_empty();
+            }
+            let parts = root.parts.len();
+            if rel.len() < parts || (rel.len() == parts && parts > 0 && !is_dir) {
+                return false;
+            }
+            if !subfolders && rel.len() > parts + 1 {
+                return false;
+            }
+            let folders = if is_dir {
+                &rel[..]
+            } else {
+                &rel[..rel.len() - 1]
+            };
+            if folders
+                .iter()
+                .any(|n| self.skip.iter().any(|f| f.is_match(n)))
+            {
+                return false;
+            }
+            root.parts.iter().zip(&rel).all(|(re, n)| re.is_match(n))
+                && (self.only_under.is_empty()
+                    || folders
+                        .iter()
+                        .any(|n| self.only_under.iter().any(|f| f.is_match(n))))
+        })
+    }
 }
 
-#[cfg(windows)]
-fn path_starts_with(path: &Path, prefix: &Path) -> bool {
+impl Resolved {
+    /// Whether items below the folder `dir` could be reported, for folders that are not
+    /// reported themselves.
+    pub fn may_hold(&self, dir: &Path) -> bool {
+        !self.is_excluded(dir)
+            && self
+                .roots
+                .iter()
+                .any(|r| path_starts_with(dir, &r.base) || path_starts_with(&r.base, dir))
+    }
+}
+
+/// The names below `base` on the way to `path`, or `None` when it isn't there.
+fn relative_to(path: &Path, base: &Path) -> Option<Vec<String>> {
+    path_starts_with(path, base).then(|| {
+        path.components()
+            .skip(base.components().count())
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect()
+    })
+}
+
+/// Whether `path` is `prefix` or inside it, comparing whole names and ignoring case where the
+/// system's file names do.
+#[cfg(any(windows, target_os = "macos"))]
+pub fn path_starts_with(path: &Path, prefix: &Path) -> bool {
     let mut a = path.components();
     for pc in prefix.components() {
         match a.next() {
@@ -98,8 +162,9 @@ fn path_starts_with(path: &Path, prefix: &Path) -> bool {
     true
 }
 
-#[cfg(not(windows))]
-fn path_starts_with(path: &Path, prefix: &Path) -> bool {
+/// Whether `path` is `prefix` or inside it, comparing whole names.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn path_starts_with(path: &Path, prefix: &Path) -> bool {
     path.starts_with(prefix)
 }
 
@@ -168,11 +233,37 @@ fn add_entries(
 
 fn absolute(p: &str, cwd: &Path) -> PathBuf {
     let path = PathBuf::from(p);
-    if path.is_absolute() || p.starts_with("\\\\") {
+    let full = if path.is_absolute() || p.starts_with("\\\\") {
         path
     } else {
         cwd.join(path)
+    };
+    resolve_parents(full)
+}
+
+/// Resolves `..`, so that exclusions, indexes and policies see the folder that is meant.
+fn resolve_parents(path: PathBuf) -> PathBuf {
+    use std::path::Component;
+    if !path.components().any(|c| c == Component::ParentDir) {
+        return path;
     }
+    // Elsewhere than on Windows, `..` after a link leads out of the link's target.
+    if !cfg!(windows)
+        && let Ok(real) = std::fs::canonicalize(&path)
+    {
+        return real;
+    }
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::CurDir => {}
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 fn is_separator(c: char) -> bool {
@@ -252,6 +343,12 @@ fn env_path(name: &str) -> Option<PathBuf> {
     std::env::var_os(name).map(PathBuf::from)
 }
 
+/// A folder of the user. Linux systems without a desktop don't say where it is: then the folder
+/// with the usual name is taken, if there is one.
+fn own(known: Option<PathBuf>, name: &str) -> Option<PathBuf> {
+    known.or_else(|| Some(dirs::home_dir()?.join(name)).filter(|p| p.is_dir()))
+}
+
 /// Path of a standard folder (`<Documents>`, ...) on this computer, or `None` if unknown.
 pub fn folder_value(name: &str) -> Option<String> {
     let exe_dir = || {
@@ -260,14 +357,14 @@ pub fn folder_value(name: &str) -> Option<String> {
             .and_then(|e| e.parent().map(Path::to_path_buf))
     };
     match name {
-        "Documents" => path_string(dirs::document_dir()),
-        "DocumentsDrive" => drive_of(dirs::document_dir()),
-        "Desktop" => path_string(dirs::desktop_dir()),
+        "Documents" => path_string(own(dirs::document_dir(), name)),
+        "DocumentsDrive" => drive_of(own(dirs::document_dir(), "Documents")),
+        "Desktop" => path_string(own(dirs::desktop_dir(), name)),
         "Home" => path_string(dirs::home_dir()),
-        "Music" => path_string(dirs::audio_dir()),
-        "Pictures" => path_string(dirs::picture_dir()),
-        "Videos" => path_string(dirs::video_dir()),
-        "Downloads" => path_string(dirs::download_dir()),
+        "Music" => path_string(own(dirs::audio_dir(), name)),
+        "Pictures" => path_string(own(dirs::picture_dir(), name)),
+        "Videos" => path_string(own(dirs::video_dir(), name)),
+        "Downloads" => path_string(own(dirs::download_dir(), name)),
         "Config" => path_string(dirs::config_dir()),
         "ConfigDrive" => drive_of(dirs::config_dir()),
         "LocalData" => path_string(dirs::data_local_dir()),
@@ -306,6 +403,23 @@ mod tests {
         assert!(r.only_under[0].is_match("Finance-2026"));
         assert_eq!(r.skip.len(), 2);
         assert!(resolve("", &[], LocationSyntax::Plain, &cwd).is_err());
+    }
+
+    #[test]
+    fn accepts_like_a_walk() {
+        let cwd = std::env::temp_dir();
+        let r = |l: &str| resolve(l, &[], LocationSyntax::Plain, &cwd).unwrap();
+        let at = |p: &str| cwd.join(p);
+        assert!(r("a").accepts(&at("a/x/y.txt"), false, true));
+        assert!(!r("a").accepts(&at("a/x/y.txt"), false, false));
+        assert!(!r("a").accepts(&at("ab/y.txt"), false, true));
+        assert!(!r("a;skip:x").accepts(&at("a/x/y.txt"), false, true));
+        // A file's own name isn't a folder name.
+        assert!(r("a;skip:y").accepts(&at("a/x/y.txt"), false, true));
+        assert!(!r("a;!a/x").accepts(&at("a/x/y.txt"), false, true));
+        assert!(!r("a;folder:z").accepts(&at("a/x/y.txt"), false, true));
+        assert!(r("a;folder:x").accepts(&at("a/x/y.txt"), false, true));
+        assert_eq!(r("a/../b").roots[0].base, at("b"));
     }
 
     #[test]

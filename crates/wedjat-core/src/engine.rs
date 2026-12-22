@@ -11,22 +11,25 @@
 
 use crate::documents::{Documents, raw_text};
 use crate::model::*;
-use crossbeam_channel::{Receiver, Sender, unbounded};
+use crossbeam_channel::{Receiver, Sender, bounded, never, unbounded};
 use std::borrow::Cow;
-use std::collections::HashSet;
-use std::fs::Metadata;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashSet};
+use std::fs::{File, Metadata};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Instant, SystemTime};
 use wedjat_container::Kind as ContainerKind;
 use wedjat_expr::boolean::{TermKind, from_term_list};
 use wedjat_expr::normalize_quotes;
 use wedjat_expr::wildcard::WildcardOptions;
-use wedjat_match::encoding::{decode, is_binary};
+use wedjat_match::encoding::{declared, decode, is_binary};
 use wedjat_match::{
     ExprType, HashMatcher, LineConfig, NameMatcher, TextMatch, TextMatchOptions, TextMatcher,
+    take_limit_hit,
 };
 use wedjat_walk::{AttributeFilter, Attributes, Resolved, WalkEvent, WalkOptions, attributes_of};
 
@@ -44,6 +47,57 @@ struct Counters {
     excluded_by_filters: AtomicU64,
     excluded_by_content: AtomicU64,
     errors: AtomicU64,
+    /// Memory taken by the lines of the results so far.
+    result_bytes: AtomicU64,
+    /// Devices, pipes and sockets whose contents were not read.
+    special_files: AtomicU64,
+}
+
+/// Files longer than this are searched in pieces of about this size, where possible.
+const PIECE: usize = 64 * 1024 * 1024;
+/// Largest file searched whole, when the expression looks at the whole text at once.
+const MAX_WHOLE_FILE: u64 = 2 * 1024 * 1024 * 1024;
+/// Files queued between finding and searching them.
+const QUEUE: usize = 50_000;
+
+/// Limits the memory used by file contents at any one time.
+struct MemoryGate {
+    total: u64,
+    used: Mutex<u64>,
+    freed: Condvar,
+}
+
+/// Memory taken from a [`MemoryGate`], given back when dropped.
+struct Reserved<'a> {
+    gate: &'a MemoryGate,
+    bytes: u64,
+}
+
+impl MemoryGate {
+    /// Waits until `bytes` are free (or, for more than the total, until nothing else is in
+    /// use). `None` when cancelled.
+    fn reserve(&self, bytes: u64, cancel: &AtomicBool) -> Option<Reserved<'_>> {
+        let bytes = bytes.min(self.total);
+        let mut used = self.used.lock().ok()?;
+        while *used + bytes > self.total {
+            if cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            let wait = std::time::Duration::from_millis(100);
+            used = self.freed.wait_timeout(used, wait).ok()?.0;
+        }
+        *used += bytes;
+        Some(Reserved { gate: self, bytes })
+    }
+}
+
+impl Drop for Reserved<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut used) = self.gate.used.lock() {
+            *used = used.saturating_sub(self.bytes);
+        }
+        self.gate.freed.notify_all();
+    }
 }
 
 fn add(counter: &AtomicU64, n: u64) {
@@ -112,6 +166,8 @@ struct Prepared {
     script: Option<PreparedScript>,
     /// Portable-device locations: (device name, folder names).
     devices: Vec<(String, Vec<String>)>,
+    memory: MemoryGate,
+    max_result_bytes: u64,
 }
 
 /// A filter script, compiled once to check it and then once per worker thread.
@@ -127,6 +183,11 @@ struct PreparedScript {
 thread_local! {
     static SCRIPT: std::cell::RefCell<Option<(u64, wedjat_script::Script)>> =
         const { std::cell::RefCell::new(None) };
+}
+
+thread_local! {
+    /// Events of the item this thread is searching, held back in sorted searches.
+    static OUTBOX: RefCell<Option<Vec<SearchEvent>>> = const { RefCell::new(None) };
 }
 
 static SCRIPT_IDS: AtomicU64 = AtomicU64::new(1);
@@ -148,13 +209,7 @@ impl Containers {
             .collect();
         Containers {
             kinds,
-            opts: wedjat_container::Options {
-                attachments: o.attachments,
-                prefix_attachment_names: o.prefix_attachment_names,
-                body_items: o.body_items,
-                strip_html: o.strip_html,
-                max_entry_bytes: o.max_entry_bytes,
-            },
+            opts: crate::containers::container_options(o),
             max_depth: o.max_depth,
             max_container_bytes: o.max_container_bytes,
         }
@@ -201,6 +256,9 @@ fn absolute(p: &str, cwd: &Path) -> PathBuf {
 }
 
 fn prepare(criteria: &SearchCriteria, options: &SearchOptions) -> Result<Prepared, String> {
+    if let Some(e) = &crate::policy::policy().error {
+        return Err(e.clone());
+    }
     let cwd = options
         .working_dir
         .clone()
@@ -366,12 +424,24 @@ fn prepare(criteria: &SearchCriteria, options: &SearchOptions) -> Result<Prepare
             _ => None,
         },
         devices,
+        memory: MemoryGate {
+            total: options.max_memory.max(16 * 1024 * 1024),
+            used: Mutex::new(0),
+            freed: Condvar::new(),
+        },
+        max_result_bytes: options.max_result_bytes,
         restrict: options.restrict_to.as_ref().map(|list| {
             let list: Vec<PathBuf> = list
                 .iter()
-                .map(|p| absolute(&p.to_string_lossy(), &cwd))
+                .map(|p| {
+                    if p.is_absolute() || p.to_string_lossy().starts_with("mtp:") {
+                        p.clone()
+                    } else {
+                        cwd.join(p)
+                    }
+                })
                 .collect();
-            let set = list.iter().cloned().collect();
+            let set: HashSet<PathBuf> = list.iter().cloned().collect();
             (list, set)
         }),
     })
@@ -523,8 +593,9 @@ impl Search {
     }
 }
 
-impl Drop for Search {
-    fn drop(&mut self) {
+impl Search {
+    /// Stops the search and waits until its threads have ended.
+    pub fn stop_and_wait(mut self) {
         self.cancel();
         if let Some(t) = self.thread.take() {
             let _ = t.join();
@@ -532,9 +603,60 @@ impl Drop for Search {
     }
 }
 
+impl Drop for Search {
+    /// Asks the search to stop, without waiting: a file being read from a slow drive could
+    /// take long.
+    fn drop(&mut self) {
+        self.cancel();
+        self.events = never();
+    }
+}
+
+/// What a lookup made before a search decided (see [`start_with_lookup`]).
+#[derive(Debug, Clone)]
+pub struct Lookup {
+    /// The settings to search with, usually with `restrict_to` filled in.
+    pub options: SearchOptions,
+    /// Things the user should know about the results.
+    pub messages: Vec<Message>,
+}
+
+/// Finds out, on the search's own thread, which files to search. The flag is set when the
+/// search is cancelled.
+pub type LookupFn = Box<dyn FnOnce(&AtomicBool) -> Result<Lookup, String> + Send>;
+
 /// Validates the criteria and starts searching on background threads.
 pub fn start(criteria: SearchCriteria, options: SearchOptions) -> Result<Search, String> {
-    let prepared = Arc::new(prepare(&criteria, &options)?);
+    let prepared = prepare(&criteria, &options)?;
+    start_thread(move |_, _, _| Ok(prepared))
+}
+
+/// Like [`start`], with a lookup (in an index, for example) that runs first, in the
+/// background. If the lookup fails, the search ends with an error message.
+pub fn start_with_lookup(
+    criteria: SearchCriteria,
+    options: &SearchOptions,
+    lookup: LookupFn,
+) -> Result<Search, String> {
+    // Mistakes in the criteria are reported at once.
+    prepare(&criteria, options)?;
+    start_thread(move |tx, cancel, counters| {
+        let found = lookup(cancel)?;
+        for m in found.messages {
+            if m.level == MessageLevel::Error {
+                add(&counters.errors, 1);
+            }
+            let _ = tx.send(SearchEvent::Message(m));
+        }
+        prepare(&criteria, &found.options)
+    })
+}
+
+fn start_thread(
+    setup: impl FnOnce(&Sender<SearchEvent>, &AtomicBool, &Counters) -> Result<Prepared, String>
+    + Send
+    + 'static,
+) -> Result<Search, String> {
     let (tx, rx) = unbounded();
     let cancel = Arc::new(AtomicBool::new(false));
     let counters = Arc::new(Counters::default());
@@ -545,13 +667,33 @@ pub fn start(criteria: SearchCriteria, options: SearchOptions) -> Result<Search,
         std::thread::Builder::new()
             .name("wedjat-search".into())
             .spawn(move || {
-                let worker = Worker {
-                    p: &prepared,
-                    tx: &tx,
-                    c: &counters,
-                    cancel: &cancel,
+                let fail = |text: String| {
+                    add(&counters.errors, 1);
+                    let _ = tx.send(SearchEvent::Message(Message {
+                        level: MessageLevel::Error,
+                        path: None,
+                        text,
+                    }));
                 };
-                worker.run();
+                // Whatever goes wrong, `Finished` follows.
+                let run = std::panic::AssertUnwindSafe(|| match setup(&tx, &cancel, &counters) {
+                    Ok(prepared) => Worker {
+                        p: &prepared,
+                        tx: &tx,
+                        c: &counters,
+                        cancel: &cancel,
+                    }
+                    .run(),
+                    Err(_) if cancel.load(Ordering::Relaxed) => {}
+                    Err(e) => fail(e),
+                });
+                if std::panic::catch_unwind(run).is_err() {
+                    fail(
+                        "the search stopped because of an internal error; its results are \
+                          incomplete"
+                            .into(),
+                    );
+                }
                 let stats = counters.snapshot(started, cancel.load(Ordering::Relaxed));
                 let _ = tx.send(SearchEvent::Finished(stats));
             })
@@ -592,6 +734,14 @@ struct Job {
     meta: Option<Metadata>,
     /// Set for entries of archives and mail files.
     virt: Option<Box<Virtual>>,
+    /// Whether the contents can be read (false for devices, pipes and sockets).
+    readable: bool,
+}
+
+/// An item found by the walk: search or report it, open it as a container, or both.
+struct Task {
+    job: Option<Job>,
+    container: Option<(ContainerKind, PathBuf, usize)>,
 }
 
 /// An entry of a container, held in memory.
@@ -603,6 +753,7 @@ struct Virtual {
     modified: Option<SystemTime>,
     data: Vec<u8>,
     complete: bool,
+    problem: Option<String>,
     message: bool,
 }
 
@@ -639,56 +790,138 @@ impl Worker<'_> {
 
     fn run(&self) {
         let p = self.p;
-        if !p.needs_content() || p.method == SearchMethod::Inline {
-            self.walk(&|job| {
-                if p.needs_content() {
+        match p.method {
+            SearchMethod::Sorted(order) => self.run_sorted(order),
+            SearchMethod::Pipelined if p.needs_content() => self.run_pipelined(),
+            _ => self.walk(&|task| self.perform(task)),
+        }
+        let special = self.c.special_files.load(Ordering::Relaxed);
+        if special > 0 {
+            self.send(SearchEvent::Message(Message {
+                level: MessageLevel::Info,
+                path: None,
+                text: format!("{special} devices, pipes or sockets were not searched"),
+            }));
+        }
+    }
+
+    fn run_pipelined(&self) {
+        let (jtx, jrx) = bounded::<Task>(QUEUE);
+        std::thread::scope(|scope| {
+            for _ in 0..self.p.threads {
+                let jrx = jrx.clone();
+                scope.spawn(move || {
+                    for task in jrx.iter() {
+                        self.c.pending.fetch_sub(1, Ordering::Relaxed);
+                        if !self.cancelled() {
+                            self.perform(task);
+                        }
+                    }
+                });
+            }
+            self.walk(&|task| {
+                add(&self.c.pending, 1);
+                let _ = jtx.send(task);
+            });
+            drop(jtx);
+        });
+    }
+
+    /// Finds everything first, then searches in the chosen order. Several items are searched
+    /// at once, but their results are reported in order.
+    fn run_sorted(&self, order: OrderBy) {
+        let collected = Mutex::new(Vec::new());
+        self.walk(&|task| {
+            add(&self.c.pending, 1);
+            if let Ok(mut v) = collected.lock() {
+                v.push(task);
+            }
+        });
+        let mut tasks = collected.into_inner().unwrap_or_default();
+        sort_tasks(&mut tasks, order);
+        let queue = Mutex::new(tasks.into_iter().enumerate());
+        // Results waiting for those of an earlier item: (next number, waiting results).
+        let waiting = Mutex::new((0usize, BTreeMap::<usize, Vec<SearchEvent>>::new()));
+        std::thread::scope(|scope| {
+            for _ in 0..self.p.threads {
+                scope.spawn(|| {
+                    loop {
+                        let next = queue.lock().ok().and_then(|mut q| q.next());
+                        let Some((number, task)) = next else { return };
+                        self.c.pending.fetch_sub(1, Ordering::Relaxed);
+                        if self.cancelled() {
+                            continue;
+                        }
+                        OUTBOX.with(|o| *o.borrow_mut() = Some(Vec::new()));
+                        self.perform(task);
+                        let events = OUTBOX.with(|o| o.borrow_mut().take()).unwrap_or_default();
+                        let Ok(mut w) = waiting.lock() else { return };
+                        w.1.insert(number, events);
+                        while let Some(events) = {
+                            let n = w.0;
+                            w.1.remove(&n)
+                        } {
+                            w.0 += 1;
+                            for e in events {
+                                let _ = self.tx.send(e);
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        // After a cancellation some numbers are missing; report what was found anyway.
+        if let Ok((_, rest)) = waiting.into_inner() {
+            for e in rest.into_values().flatten() {
+                let _ = self.tx.send(e);
+            }
+        }
+    }
+
+    /// Sends an event, or keeps it until the item's turn in a sorted search.
+    fn send(&self, event: SearchEvent) {
+        let direct = OUTBOX.with(|o| match o.borrow_mut().as_mut() {
+            Some(v) => {
+                v.push(event);
+                None
+            }
+            None => Some(event),
+        });
+        if let Some(e) = direct {
+            let _ = self.tx.send(e);
+        }
+    }
+
+    /// Searches or reports one item. A crash while reading a file affects only that file.
+    fn perform(&self, task: Task) {
+        if let Some(job) = task.job {
+            let path = job.path.clone();
+            self.guarded(&path, || {
+                if self.p.needs_content() {
                     self.search_content(job);
                 } else {
                     self.emit(job, None);
                 }
             });
-            return;
         }
-        let (jtx, jrx) = unbounded::<Job>();
-        std::thread::scope(|scope| {
-            for _ in 0..p.threads {
-                let jrx = jrx.clone();
-                scope.spawn(move || {
-                    for job in jrx.iter() {
-                        self.c.pending.fetch_sub(1, Ordering::Relaxed);
-                        if !self.cancelled() {
-                            self.search_content(job);
-                        }
-                    }
-                });
-            }
-            match p.method {
-                SearchMethod::Sorted(order) => {
-                    let collected = Mutex::new(Vec::new());
-                    self.walk(&|job| {
-                        add(&self.c.pending, 1);
-                        if let Ok(mut v) = collected.lock() {
-                            v.push(job);
-                        }
-                    });
-                    let mut jobs = collected.into_inner().unwrap_or_default();
-                    sort_jobs(&mut jobs, order);
-                    for job in jobs {
-                        let _ = jtx.send(job);
-                    }
-                }
-                _ => {
-                    self.walk(&|job| {
-                        add(&self.c.pending, 1);
-                        let _ = jtx.send(job);
-                    });
-                }
-            }
-            drop(jtx);
-        });
+        if let Some((kind, path, depth)) = task.container
+            && !self.cancelled()
+        {
+            self.guarded(&path, || self.open_container(kind, &path, depth));
+        }
     }
 
-    fn walk(&self, dispatch: &(dyn Fn(Job) + Sync)) {
+    fn guarded(&self, path: &Path, f: impl FnOnce()) {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).is_err() {
+            self.report(
+                MessageLevel::Error,
+                path,
+                "not searched completely because of an internal error".into(),
+            );
+        }
+    }
+
+    fn walk(&self, dispatch: &(dyn Fn(Task) + Sync)) {
         if let Some((list, _)) = &self.p.restrict {
             self.walk_list(list, dispatch);
             return;
@@ -700,39 +933,15 @@ impl Worker<'_> {
             &|event| match event {
                 WalkEvent::Error { path, message } => {
                     add(&self.c.errors, 1);
-                    let _ = self.tx.send(SearchEvent::Message(Message {
+                    self.send(SearchEvent::Message(Message {
                         level: MessageLevel::Error,
                         path,
                         text: message,
                     }));
                 }
                 WalkEvent::Entry(entry) => {
-                    let name = entry
-                        .path
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| entry.path.to_string_lossy().into_owned());
-                    let container = if entry.is_dir {
-                        None
-                    } else {
-                        self.p.containers.for_path(&entry.path)
-                    };
-                    let disk_path = container.map(|_| entry.path.clone());
-                    let depth = entry.depth;
-                    let job = Job {
-                        path: entry.path,
-                        name,
-                        depth,
-                        is_dir: entry.is_dir,
-                        meta: entry.metadata,
-                        virt: None,
-                    };
-                    if let Some(job) = self.check(job) {
-                        dispatch(job);
-                    }
-                    if let (Some(kind), Some(path)) = (container, disk_path) {
-                        self.open_container(kind, &path, depth);
-                    }
+                    let path = entry.path.clone();
+                    self.guarded(&path, || self.visit(entry, dispatch));
                 }
             },
         );
@@ -741,6 +950,34 @@ impl Worker<'_> {
                 return;
             }
             self.walk_device(device, start);
+        }
+    }
+
+    fn visit(&self, entry: wedjat_walk::Entry, dispatch: &(dyn Fn(Task) + Sync)) {
+        let name = entry
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| entry.path.to_string_lossy().into_owned());
+        let container = if entry.is_file {
+            self.p
+                .containers
+                .for_path(&entry.path)
+                .map(|k| (k, entry.path.clone(), entry.depth))
+        } else {
+            None
+        };
+        let job = self.check(Job {
+            path: entry.path,
+            name,
+            depth: entry.depth,
+            is_dir: entry.is_dir,
+            meta: entry.metadata,
+            virt: None,
+            readable: entry.is_file || entry.is_dir,
+        });
+        if job.is_some() || container.is_some() {
+            dispatch(Task { job, container });
         }
     }
 
@@ -760,6 +997,7 @@ impl Worker<'_> {
             if !p.resolved.rules.permits(&path) {
                 return true;
             }
+            let missing = data.is_none() && !item.is_dir && p.needs_content();
             let complete = data.is_some() || item.is_dir || !p.needs_content();
             let job = Job {
                 path,
@@ -777,8 +1015,14 @@ impl Worker<'_> {
                     modified: item.modified,
                     data: data.unwrap_or_default(),
                     complete,
+                    problem: missing.then(|| {
+                        "the file could not be read from the device or is larger than the size \
+                         limit"
+                            .into()
+                    }),
                     message: false,
                 })),
+                readable: true,
             };
             if let Some(job) = self.check(job) {
                 if p.needs_content() {
@@ -796,14 +1040,15 @@ impl Worker<'_> {
 
     /// Visits a fixed list of items: files and folders on disk, and entries of containers
     /// (found by opening the container that holds them).
-    fn walk_list(&self, list: &[PathBuf], dispatch: &(dyn Fn(Job) + Sync)) {
+    fn walk_list(&self, list: &[PathBuf], dispatch: &(dyn Fn(Task) + Sync)) {
         let mut containers: Vec<PathBuf> = Vec::new();
         let mut seen: HashSet<PathBuf> = HashSet::new();
+        let mut listed: HashSet<&Path> = HashSet::new();
         for path in list {
             if self.cancelled() {
                 return;
             }
-            if !self.p.resolved.rules.permits(path) {
+            if !listed.insert(path) {
                 continue;
             }
             if path.to_string_lossy().starts_with("mtp:") {
@@ -818,22 +1063,29 @@ impl Worker<'_> {
                 }
                 continue;
             }
+            if !self.p.resolved.rules.permits_real(path) {
+                continue;
+            }
             match std::fs::metadata(path) {
                 Ok(meta) => {
                     let name = path
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_else(|| path.to_string_lossy().into_owned());
-                    let job = Job {
+                    let job = self.check(Job {
                         path: path.clone(),
                         name,
                         depth: 0,
                         is_dir: meta.is_dir(),
+                        readable: meta.is_file() || meta.is_dir(),
                         meta: Some(meta),
                         virt: None,
-                    };
-                    if let Some(job) = self.check(job) {
-                        dispatch(job);
+                    });
+                    if job.is_some() {
+                        dispatch(Task {
+                            job,
+                            container: None,
+                        });
                     }
                 }
                 Err(e) => {
@@ -854,7 +1106,10 @@ impl Worker<'_> {
                 return;
             }
             match ContainerKind::for_path(&c) {
-                Some(kind) => self.open_container(kind, &c, 0),
+                Some(kind) => dispatch(Task {
+                    job: None,
+                    container: Some((kind, c, 0)),
+                }),
                 None => self.report(MessageLevel::Error, &c, "not a container".into()),
             }
         }
@@ -874,6 +1129,7 @@ impl Worker<'_> {
             Some(Preset::FilesOnly) => !job.is_dir,
             Some(preset) => !job.is_dir && has_extension(&job.name, preset.extensions()),
         };
+        take_limit_hit();
         let name_ok = if p.name.matches_everything() && !p.name_exclude {
             true
         } else if p.include_path_in_name {
@@ -881,6 +1137,15 @@ impl Worker<'_> {
         } else {
             p.name.is_match(&job.name) != p.name_exclude
         };
+        if take_limit_hit() {
+            self.report(
+                MessageLevel::Warning,
+                &job.path,
+                "the file-name expression needed too many steps for this name, which may be \
+                 missing from the results"
+                    .into(),
+            );
+        }
         if !(preset_ok && name_ok) {
             add(&self.c.excluded_by_name, 1);
             return None;
@@ -967,6 +1232,7 @@ impl Worker<'_> {
     /// Searches the entries of a container file found by the walk.
     fn open_container(&self, kind: ContainerKind, path: &Path, depth: usize) {
         let c = &self.p.containers;
+        let mut _reserved = None;
         let bytes = if kind == ContainerKind::Pst {
             // PST stores are read from disk page by page.
             Vec::new()
@@ -980,8 +1246,10 @@ impl Worker<'_> {
                 );
                 return;
             }
-            match std::fs::read(path) {
-                Ok(b) => b,
+            _reserved = self.p.memory.reserve(len, self.cancel);
+            match self.read_file(path, c.max_container_bytes) {
+                Ok(Some(b)) => b,
+                Ok(None) => return,
                 Err(e) => {
                     self.report(MessageLevel::Error, path, format!("cannot read file: {e}"));
                     return;
@@ -1006,7 +1274,19 @@ impl Worker<'_> {
         level: usize,
     ) {
         let c = &self.p.containers;
-        let result = wedjat_container::for_each(kind, bytes, disk, &c.opts, &mut |item| {
+        let p = self.p;
+        // Entries whose names rule them out are listed without being unpacked.
+        let by_name = !kind.is_mail() && !p.include_path_in_name && !p.name.matches_everything();
+        let need = |inner: &str| {
+            let name = inner.rsplit('/').next().unwrap_or(inner);
+            (level < c.max_depth && c.for_name(name).is_some())
+                || (p.needs_content() && (!by_name || p.name.is_match(name) != p.name_exclude))
+        };
+        let ctl = wedjat_container::Control {
+            need: &need,
+            stop: &|| self.cancelled(),
+        };
+        let result = wedjat_container::for_each(kind, bytes, disk, &c.opts, ctl, &mut |item| {
             if self.cancelled() {
                 return false;
             }
@@ -1059,8 +1339,10 @@ impl Worker<'_> {
                     modified: item.modified,
                     data: item.data,
                     complete: item.complete,
+                    problem: item.problem,
                     message: item.message,
                 })),
+                readable: true,
             };
             let listed = self
                 .p
@@ -1083,7 +1365,7 @@ impl Worker<'_> {
             self.report(
                 MessageLevel::Warning,
                 base,
-                format!("cannot open as {}: {e}", kind.id()),
+                format!("not searched completely ({}): {e}", kind.id()),
             );
         }
     }
@@ -1092,7 +1374,7 @@ impl Worker<'_> {
         if level == MessageLevel::Error {
             add(&self.c.errors, 1);
         }
-        let _ = self.tx.send(SearchEvent::Message(Message {
+        self.send(SearchEvent::Message(Message {
             level,
             path: Some(path.to_path_buf()),
             text,
@@ -1125,14 +1407,49 @@ impl Worker<'_> {
     /// Runs the text matcher, adding the file name or path as line 0 when configured, then
     /// the script's line filter.
     fn match_text(&self, matcher: &TextMatcher, job: &Job, text: &str) -> Option<TextMatch> {
+        self.match_piece(matcher, job, text, 1)
+    }
+
+    /// Like [`match_text`](Self::match_text) for a piece of a text that starts at line
+    /// `first_line`. The name or path is added to the first piece only.
+    fn match_piece(
+        &self,
+        matcher: &TextMatcher,
+        job: &Job,
+        text: &str,
+        first_line: u64,
+    ) -> Option<TextMatch> {
+        take_limit_hit();
+        let found = self.match_inner(matcher, job, text, first_line);
+        if take_limit_hit() {
+            self.report(
+                MessageLevel::Warning,
+                &job.path,
+                "the regular expression needed too many steps in this file; some matches may be \
+                 missing"
+                    .into(),
+            );
+        }
+        found
+    }
+
+    fn match_inner(
+        &self,
+        matcher: &TextMatcher,
+        job: &Job,
+        text: &str,
+        first_line: u64,
+    ) -> Option<TextMatch> {
         let p = self.p;
         let line_filter = p.script.as_ref().is_some_and(|s| s.lines);
         let mut cfg = p.line_cfg;
+        cfg.first_line_number = first_line;
         if line_filter {
             // The filter decides which lines count, so collect them all first.
             cfg.max_lines = usize::MAX;
         }
         let found = match p.prefix {
+            _ if first_line != 1 => matcher.find(text, &cfg),
             NamePrefix::None => matcher.find(text, &cfg),
             NamePrefix::Name | NamePrefix::Path => {
                 let prefix = match p.prefix {
@@ -1172,12 +1489,33 @@ impl Worker<'_> {
         Some(m)
     }
 
+    /// Reads a file of at most `limit` bytes. `None` when cancelled.
+    fn read_file(&self, path: &Path, limit: u64) -> std::io::Result<Option<Vec<u8>>> {
+        let mut file = File::open(path)?;
+        let len = file.metadata().map_or(0, |m| m.len()).min(limit);
+        let mut out = Vec::with_capacity(usize::try_from(len).unwrap_or(0) + 1);
+        while !self.cancelled() {
+            // In steps, so that a slow or endless file can be given up.
+            let n = (&mut file).take(8 * 1024 * 1024).read_to_end(&mut out)?;
+            if n == 0 {
+                return Ok(Some(out));
+            }
+            if out.len() as u64 > limit {
+                return Err(std::io::Error::other(format!(
+                    "larger than the limit of {} MB",
+                    limit / (1024 * 1024)
+                )));
+            }
+        }
+        Ok(None)
+    }
+
     fn read_bytes<'j>(&self, job: &'j Job) -> Option<Cow<'j, [u8]>> {
         if let Some(v) = &job.virt {
             return Some(Cow::Borrowed(&v.data));
         }
-        match std::fs::read(&job.path) {
-            Ok(b) => Some(Cow::Owned(b)),
+        match self.read_file(&job.path, MAX_WHOLE_FILE) {
+            Ok(b) => b.map(Cow::Owned),
             Err(e) => {
                 self.report(
                     MessageLevel::Error,
@@ -1189,48 +1527,84 @@ impl Worker<'_> {
         }
     }
 
-    fn search_content(&self, job: Job) {
+    /// Whether a file is read as UTF-8 when nothing else is known about its encoding.
+    fn force_utf8(&self, file_name: &str) -> bool {
+        !self.p.utf8_exts.is_empty()
+            && Path::new(file_name).extension().is_some_and(|e| {
+                self.p
+                    .utf8_exts
+                    .contains(&e.to_string_lossy().to_lowercase())
+            })
+    }
+
+    fn search_content(&self, mut job: Job) {
         let p = self.p;
-        if let Some(v) = &job.virt
-            && !v.complete
-        {
-            self.report(
-                MessageLevel::Warning,
-                &job.path,
-                "not searched: the entry is larger than the size limit for container entries"
-                    .into(),
-            );
+        if !job.readable {
+            add(&self.c.special_files, 1);
             add(&self.c.excluded_by_content, 1);
             return;
         }
+        if let Some(v) = &mut job.virt
+            && let Some(problem) = v.problem.take()
+        {
+            let complete = v.complete;
+            self.report(
+                MessageLevel::Warning,
+                &job.path,
+                if complete {
+                    problem
+                } else {
+                    format!("not searched: {problem}")
+                },
+            );
+        }
+        if job.virt.as_ref().is_some_and(|v| !v.complete) {
+            add(&self.c.excluded_by_content, 1);
+            return;
+        }
+        if job.meta.is_none() && job.virt.is_none() {
+            job.meta = std::fs::metadata(&job.path).ok();
+        }
         add(&self.c.searched_files, 1);
         add(&self.c.searched_bytes, job.size());
-        let format = match &job.virt {
+        let reader = match &job.virt {
             Some(v) if v.message => None,
             Some(v) => p.docs.reader_for(Path::new(&v.file_name)),
             None => p.docs.reader_for(&job.path),
         };
+        let on_disk = job.virt.is_none();
+        let large = on_disk && job.size() > PIECE as u64;
+        // Entries of containers are already in memory (and counted with their container).
+        let _reserved = on_disk
+            .then(|| {
+                let need = if large && reader.is_none() {
+                    2 * PIECE as u64
+                } else {
+                    job.size()
+                };
+                p.memory.reserve(need, self.cancel)
+            })
+            .flatten();
         let found = match &p.content {
             Content::None => None,
+            Content::Hash(h) if large => self.hash_file(h, &job),
             Content::Hash(h) => match self.read_bytes(&job) {
                 Some(bytes) => h.find(&bytes).map(|m| (m, None)),
                 None => return,
             },
-            Content::Text(matcher) => match format {
-                Some(format) => self.search_document(matcher, &job, format),
+            Content::Text(matcher) => match reader {
+                Some(reader) => self.search_document(matcher, &job, reader),
+                None if large && matcher.is_line_based() => self.search_pieces(matcher, &job),
                 None => {
                     let Some(bytes) = self.read_bytes(&job) else {
+                        add(&self.c.excluded_by_content, 1);
                         return;
                     };
                     if p.exclude_binary && is_binary(&bytes) {
                         None
                     } else {
                         let file_name = job.virt.as_ref().map_or(&job.name, |v| &v.file_name);
-                        let force_utf8 = !p.utf8_exts.is_empty()
-                            && Path::new(file_name).extension().is_some_and(|e| {
-                                p.utf8_exts.contains(&e.to_string_lossy().to_lowercase())
-                            });
-                        let decoded = decode(&bytes, force_utf8);
+                        let decoded = decode(&bytes, self.force_utf8(file_name));
                         self.match_text(matcher, &job, &decoded.text)
                             .map(|m| (m, Some(decoded.encoding)))
                     }
@@ -1241,6 +1615,149 @@ impl Worker<'_> {
             Some((m, encoding)) => self.emit(job, Some((m, encoding))),
             None => add(&self.c.excluded_by_content, 1),
         }
+    }
+
+    /// Hashes a file without holding it in memory.
+    fn hash_file(
+        &self,
+        hashes: &HashMatcher,
+        job: &Job,
+    ) -> Option<(TextMatch, Option<&'static str>)> {
+        let mut hasher = hashes.hasher();
+        let r = File::open(&job.path).and_then(|mut f| {
+            let mut buf = vec![0u8; 1024 * 1024];
+            while !self.cancelled() {
+                let n = f.read(&mut buf)?;
+                if n == 0 {
+                    return Ok(true);
+                }
+                hasher.update(&buf[..n]);
+            }
+            Ok(false)
+        });
+        match r {
+            Ok(true) => hashes.find_hashed(hasher).map(|m| (m, None)),
+            Ok(false) => None,
+            Err(e) => {
+                self.report(
+                    MessageLevel::Error,
+                    &job.path,
+                    format!("cannot read file: {e}"),
+                );
+                None
+            }
+        }
+    }
+
+    /// Searches a large text file piece by piece. Pieces end at line ends, so nothing is
+    /// missed; only the surrounding lines shown with a hit can be cut off between two pieces.
+    fn search_pieces(
+        &self,
+        matcher: &TextMatcher,
+        job: &Job,
+    ) -> Option<(TextMatch, Option<&'static str>)> {
+        /// A "line" longer than this is searched in parts.
+        const LONGEST_LINE: usize = 4 * PIECE;
+        let p = self.p;
+        let fail = |e: std::io::Error| {
+            self.report(
+                MessageLevel::Error,
+                &job.path,
+                format!("cannot read file: {e}"),
+            );
+        };
+        let mut file = File::open(&job.path).map_err(fail).ok()?;
+        let force_utf8 = self.force_utf8(&job.name);
+        let (cr, max_lines) = (p.line_cfg.cr_line_ends, p.line_cfg.max_lines);
+        let is_end = |b: u8| b == b'\n' || (cr && b == b'\r');
+        let mut decoder: Option<encoding_rs::Decoder> = None;
+        let mut encoding = None;
+        // Undecoded bytes, or (for texts with a declared encoding) decoded text as UTF-8.
+        let mut held: Vec<u8> = Vec::new();
+        let mut raw: Vec<u8> = Vec::new();
+        let mut line = 1u64;
+        let mut first = true;
+        let mut total: Option<TextMatch> = None;
+        loop {
+            if self.cancelled() {
+                break;
+            }
+            raw.clear();
+            let n = match (&mut file).take(PIECE as u64).read_to_end(&mut raw) {
+                Ok(n) => n,
+                Err(e) => {
+                    fail(e);
+                    break;
+                }
+            };
+            let last = n == 0;
+            let mut fresh = raw.as_slice();
+            if first {
+                if p.exclude_binary && is_binary(&raw) {
+                    return None;
+                }
+                if let Some((enc, mark)) = declared(&raw) {
+                    decoder = Some(enc.new_decoder_without_bom_handling());
+                    encoding = Some(enc.name());
+                    fresh = &raw[mark..];
+                }
+                first = false;
+            }
+            match &mut decoder {
+                Some(d) => {
+                    let mut text = String::with_capacity(
+                        d.max_utf8_buffer_length(fresh.len())
+                            .unwrap_or(fresh.len() * 3)
+                            + 16,
+                    );
+                    let _ = d.decode_to_string(fresh, &mut text, last);
+                    held.extend_from_slice(text.as_bytes());
+                }
+                None => held.extend_from_slice(fresh),
+            }
+            let end = if last || held.len() > LONGEST_LINE {
+                held.len()
+            } else {
+                match held.iter().rposition(|b| is_end(*b)) {
+                    // A carriage return at the very end may belong to a line feed to come.
+                    Some(i) if held[i] == b'\r' && i + 1 == held.len() => held[..i]
+                        .iter()
+                        .rposition(|b| is_end(*b))
+                        .map_or(0, |i| i + 1),
+                    Some(i) => i + 1,
+                    None => 0,
+                }
+            };
+            if end > 0 {
+                let decoded = decode(&held[..end], force_utf8 || decoder.is_some());
+                encoding.get_or_insert(decoded.encoding);
+                if let Some(m) = self.match_piece(matcher, job, &decoded.text, line) {
+                    match &mut total {
+                        None => total = Some(m),
+                        Some(t) => {
+                            t.hit_count += m.hit_count;
+                            t.matched_lines += m.matched_lines;
+                            let room = max_lines.saturating_sub(t.lines.len());
+                            t.lines.extend(m.lines.into_iter().take(room));
+                        }
+                    }
+                }
+                let bytes = decoded.text.as_bytes();
+                line += bytes
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, b)| {
+                        **b == b'\n' || (cr && **b == b'\r' && bytes.get(i + 1) != Some(&b'\n'))
+                    })
+                    .count() as u64;
+                drop(decoded);
+                held.drain(..end);
+            }
+            if last {
+                break;
+            }
+        }
+        total.map(|m| (m, encoding))
     }
 
     /// Searches a document through its reader, falling back to the raw file when the reader
@@ -1311,10 +1828,38 @@ impl Worker<'_> {
         let size = job.size();
         let modified = job.modified();
         let meta = job.meta;
-        let (hit_count, matched_lines, lines, encoding) = match content {
+        let (hit_count, matched_lines, mut lines, encoding) = match content {
             Some((m, enc)) => (m.hit_count, m.matched_lines, m.lines, enc),
             None => (0, 0, Vec::new(), None),
         };
+        let bytes: usize = lines
+            .iter()
+            .map(|l| {
+                let around = l.before.iter().chain(&l.after);
+                size_of::<wedjat_match::LineHit>()
+                    + l.text.len()
+                    + l.spans.len() * size_of::<(usize, usize)>()
+                    + around.map(|s| s.len() + size_of::<String>()).sum::<usize>()
+            })
+            .sum();
+        let before = self
+            .c
+            .result_bytes
+            .fetch_add(bytes as u64, Ordering::Relaxed);
+        if before + bytes as u64 > self.p.max_result_bytes && !lines.is_empty() {
+            lines = Vec::new();
+            if before <= self.p.max_result_bytes {
+                self.send(SearchEvent::Message(Message {
+                    level: MessageLevel::Warning,
+                    path: None,
+                    text: format!(
+                        "the matching lines fill the memory set aside for results ({} MB); \
+                         files found from here on are listed without their lines",
+                        self.p.max_result_bytes / (1024 * 1024)
+                    ),
+                }));
+            }
+        }
         add(&self.c.found_files, 1);
         add(&self.c.found_bytes, size);
         add(&self.c.hits, hit_count);
@@ -1335,7 +1880,7 @@ impl Worker<'_> {
             path: job.path,
             source: job.virt.map(|v| v.source),
         };
-        let _ = self.tx.send(SearchEvent::Found(Box::new(hit)));
+        self.send(SearchEvent::Found(Box::new(hit)));
     }
 }
 
@@ -1346,15 +1891,38 @@ fn has_extension(name: &str, extensions: &[&str]) -> bool {
         .is_some_and(|e| extensions.contains(&e.as_str()))
 }
 
-fn sort_jobs(jobs: &mut [Job], order: OrderBy) {
-    match order {
-        OrderBy::Default => jobs.sort_by(|a, b| a.path.cmp(&b.path)),
-        OrderBy::Name => jobs.sort_by_cached_key(|j| j.name.to_lowercase()),
-        OrderBy::Size => jobs.sort_by_key(Job::size),
-        OrderBy::Modified => {
-            jobs.sort_by_key(|j| j.meta.as_ref().and_then(|m| m.modified().ok()));
+fn sort_tasks(tasks: &mut [Task], order: OrderBy) {
+    let path = |t: &Task| -> PathBuf {
+        match (&t.job, &t.container) {
+            (Some(j), _) => j.path.clone(),
+            (None, Some((_, p, _))) => p.clone(),
+            (None, None) => PathBuf::new(),
         }
-        OrderBy::Depth => jobs.sort_by_key(|j| j.depth),
+    };
+    let meta = |t: &Task| -> Option<Metadata> {
+        t.job
+            .as_ref()
+            .and_then(|j| j.meta.clone())
+            .or_else(|| std::fs::metadata(path(t)).ok())
+    };
+    // Path order first, so that equal items keep a fixed order.
+    tasks.sort_by_cached_key(path);
+    match order {
+        OrderBy::Default => {}
+        OrderBy::Name => tasks.sort_by_cached_key(|t| {
+            path(t)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_lowercase())
+        }),
+        OrderBy::Size => tasks.sort_by_cached_key(|t| meta(t).map(|m| m.len())),
+        OrderBy::Modified => {
+            tasks.sort_by_cached_key(|t| meta(t).and_then(|m| m.modified().ok()));
+        }
+        OrderBy::Depth => tasks.sort_by_key(|t| match (&t.job, &t.container) {
+            (Some(j), _) => j.depth,
+            (None, Some((_, _, d))) => *d,
+            (None, None) => 0,
+        }),
     }
 }
 

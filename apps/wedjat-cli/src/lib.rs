@@ -10,3 +10,30 @@
 //! the same options.
 
 pub mod args;
+
+use wedjat_core::{Search, SearchCriteria, SearchOptions};
+
+/// The program's arguments as text.
+pub fn arguments() -> Result<Vec<String>, String> {
+    std::env::args_os()
+        .skip(1)
+        .map(|a| {
+            a.into_string()
+                .map_err(|a| format!("this argument is not valid Unicode text: {}", a.display()))
+        })
+        .collect()
+}
+
+/// Starts the search that the options describe, with an index if one was named.
+pub fn start(
+    criteria: SearchCriteria,
+    options: SearchOptions,
+    index: Option<&str>,
+    check_all: bool,
+) -> Result<Search, String> {
+    let Some(name) = index else {
+        return wedjat_core::start(criteria, options);
+    };
+    let registry = wedjat_index::Registry::load(&wedjat_index::Registry::default_path())?;
+    wedjat_index::start_search(registry.resolve(name)?, criteria, options, check_all, None)
+}

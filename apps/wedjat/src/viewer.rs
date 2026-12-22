@@ -132,8 +132,18 @@ impl Viewer {
             })
         })();
         let mut v = Viewer {
-            path,
             content,
+            ..Viewer::failed(path, "")
+        };
+        v.next_match();
+        v
+    }
+
+    /// A viewer that only shows why there is nothing to see.
+    pub fn failed(path: PathBuf, why: &str) -> Self {
+        Viewer {
+            path,
+            content: Err(why.into()),
             query: String::new(),
             query_applied: String::new(),
             secondary: HashMap::new(),
@@ -142,9 +152,7 @@ impl Viewer {
             wrap: false,
             current: None,
             scroll_to: None,
-        };
-        v.next_match();
-        v
+        }
     }
 
     /// Re-runs the local search if the query changed.

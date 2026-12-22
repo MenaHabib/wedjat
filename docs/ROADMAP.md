@@ -9,14 +9,14 @@
 | License | AGPL-3.0-only; contributions under the same license |
 | Scope | The full feature set in [FEATURES.md](FEATURES.md), indexing included |
 | Distribution | GitHub Releases, artifacts GPG-signed with the maintainer's key |
-| Languages | English first; UI strings kept translatable (Fluent) |
+| Languages | English only for 1.0. The texts are not prepared for translation yet; that comes with more languages |
 | Telemetry | None |
 | Archives | ZIP/JAR, 7Z, TAR, GZ, BZ2, XZ. RAR is not in official builds (the unrar library's license is non-free) |
 | PDF | Pure-Rust reader now; a bundled pdfium reader planned for page-accurate text |
-| Scripting | Lua 5.4 (mlua), sandboxed. Picked by benchmark in M9: Lua 5.4, LuaJIT and Luau were within 2x of each other for filter calls; Lua 5.4 builds reliably on every target |
+| Scripting | Lua 5.4 (mlua), without functions that load code, catch errors or reach outside, and with Wedjat's own pattern matching so that a time limit always works. Picked by benchmark in M9: Lua 5.4, LuaJIT and Luau were within 2x of each other for filter calls; Lua 5.4 builds reliably on every target |
 | API | `wedjat-core` Rust crate, a stable C ABI with a C# wrapper, external converter plug-ins; Python bindings after 1.0 |
 
-## Workspace layout (target)
+## Workspace layout
 
 ```
 crates/
@@ -29,16 +29,21 @@ crates/
   wedjat-ocr       Tesseract OCR (optional component)
   wedjat-index     tantivy indexes, groups, scheduler, monitor, shared stores
   wedjat-report    exporters, XSLT, reports, copying found files
-  wedjat-config    settings, history, favourites, saved tabs, policies
+  wedjat-container archives and mail as folders
   wedjat-script    Lua hooks
   wedjat-ffi       C ABI (+ bindings/dotnet)
+  wedjat-mtp       phones and media devices (Windows)
 apps/
-  wedjat           GUI
+  wedjat           GUI, with its settings, history, favourites and saved tabs
   wedjat-cli       console tool
   wedjat-idx       index console tool
+  wedjat-reader    helper that reads documents in a separate process
 ```
 
 ## Milestones
+
+A tick means that the milestone's main work is built. What is still open is named with it, and unticked in
+[FEATURES.md](FEATURES.md). So far everything was tried on Linux only.
 
 - [x] **M0 Foundation:** licensing (AGPL, trademarks), contribution and security policies, CI on
   Windows/macOS/Linux (started by hand, to save Actions minutes), dependency license gate, signed release
@@ -68,15 +73,16 @@ apps/
 - [x] **M9 Integration:** shell integration on each OS, alerts, external editors, Lua hooks, policies, single instance,
   portable mode, C ABI + C# wrapper, converter plug-ins, Windows portable-device (MTP) search.
   Still open: Finder integration (with the macOS bundle in M10); replacing the Windows system search; trying MTP
-  with a real device. Moved to M10: memory-use limit, process priority, accented letters inside regular-expression
-  character ranges.
-- [ ] **M10 Release 1.0:** installers, documentation, feature audit against [FEATURES.md](FEATURES.md).
+  with a real device. Moved to M10: process priority, accented letters inside regular-expression character ranges.
+- [x] **Review:** data loss, security, wrong results and window freezes found in a review of M1–M9, corrected.
+- [ ] **M10 Release 1.0:** one full test run on Windows, macOS and Linux and trying every feature there; the open items above, or a decision to leave them for later;
+  installers; documentation; feature audit against [FEATURES.md](FEATURES.md).
 - [ ] **After 1.0:** Python bindings; more UI languages.
 
 ## Verification approach
 
 - Unit and golden-fixture tests for every expression operator and every file format.
 - Integration tests for every command-line switch.
-- `cargo deny check` and CI green on all three operating systems.
+- `cargo deny check` and CI green on all three operating systems before a release.
 - Performance benchmarks on a large source tree.
 - A GUI smoke test at each milestone; the feature checklist ticked off in M10.

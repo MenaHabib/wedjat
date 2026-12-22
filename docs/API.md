@@ -4,6 +4,12 @@
 
 `wedjat-cli` runs searches and writes results as text, CSV, tab-separated, XML or HTML (`wedjat-cli --help`).
 
+- Exit status: 0 = something found, 1 = nothing found, 2 = error (also when a found file could not be copied).
+- `--modified-before DATE` and the other `before` options leave that day out: a date means its first moment.
+- In CSV and tab-separated output, a cell that a spreadsheet would run as a formula (starting with `=`, `+`, `-` or
+  `@`) gets an apostrophe in front.
+- Text in XML that XML does not allow (control characters) is replaced by `U+FFFD`.
+
 ## C API
 
 The `wedjat` library (`wedjat.dll`, `libwedjat.so`, `libwedjat.dylib`) has a small C interface, declared in
@@ -18,7 +24,8 @@ wedjat_string_free(json);
 ```
 
 `wedjat_search_start`, `wedjat_search_next`, `wedjat_search_cancel` and `wedjat_search_free` stream results while
-the search runs.
+the search runs. One search may be used from several threads, for example to cancel it while another thread waits for
+results; call `wedjat_search_free` last, when no other call is running. An internal error is reported as an error, not a crash.
 
 ## .NET
 
@@ -52,9 +59,10 @@ function line_filter(number, text, param) -- return true to keep the matching li
 end
 ```
 
-`param` is the text given with `--script-param` (or the app's param field). Scripts run in a sandbox: only the
-`string`, `table`, `math` and `utf8` libraries are available, memory is limited, and a call that runs longer than
-two seconds is stopped.
+`param` is the text given with `--script-param` (or the app's param field). Scripts can use the `string`, `table`,
+`math` and `utf8` libraries and the basic functions, but not files, programs or the network. Functions that load code
+(`load`, `require`, …), catch errors (`pcall`, `xpcall`), print, or set metatables are left out. Memory is limited,
+and a call that runs longer than two seconds is stopped, long pattern searches included.
 
 ## Converter programs
 

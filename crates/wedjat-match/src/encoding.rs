@@ -9,7 +9,7 @@
 //! Decoding file bytes into text.
 //!
 //! Order of detection: byte-order mark (UTF-8, UTF-16LE, UTF-16BE), XML encoding declaration,
-//! valid UTF-8, a forced UTF-8 default for configured file types, and finally Windows-1252.
+//! UTF-16 without a mark (recognised by the zero bytes of mostly Latin text), valid UTF-8, a forced UTF-8 default for configured file types, and finally Windows-1252.
 //! Windows-1252 maps every byte to a character, so binary files can still be searched for
 //! ASCII text.
 
@@ -26,12 +26,67 @@ pub struct Decoded<'a> {
 /// How many leading bytes are inspected for binary content.
 pub const BINARY_SNIFF_LEN: usize = 8192;
 
-/// Whether the data looks binary: it has a NUL byte near the start and no UTF-16 BOM.
+/// Whether the data looks binary: it has a NUL byte near the start and is not UTF-16 text.
 pub fn is_binary(bytes: &[u8]) -> bool {
-    if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) {
+    if bytes.starts_with(&[0xFF, 0xFE])
+        || bytes.starts_with(&[0xFE, 0xFF])
+        || unmarked_utf16(bytes).is_some()
+    {
         return false;
     }
     bytes[..bytes.len().min(BINARY_SNIFF_LEN)].contains(&0)
+}
+
+/// UTF-16 text without a byte-order mark: nearly every second byte is zero, always on the same
+/// side, and the characters are printable.
+fn unmarked_utf16(bytes: &[u8]) -> Option<&'static Encoding> {
+    let head = &bytes[..bytes.len().min(4096) & !1];
+    if head.len() < 8 {
+        return None;
+    }
+    let units = head.len() / 2;
+    let zeros = |side: usize| {
+        head.iter()
+            .skip(side)
+            .step_by(2)
+            .filter(|b| **b == 0)
+            .count()
+    };
+    let (first, second) = (zeros(0), zeros(1));
+    let (enc, big) = if second * 10 >= units * 7 && first == 0 {
+        (UTF_16LE, false)
+    } else if first * 10 >= units * 7 && second == 0 {
+        (UTF_16BE, true)
+    } else {
+        return None;
+    };
+    let odd = head
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|p| {
+            if big {
+                u16::from_be_bytes(*p)
+            } else {
+                u16::from_le_bytes(*p)
+            }
+        })
+        .filter(|u| (*u < 0x20 && !matches!(u, 9 | 10 | 12 | 13)) || (0x7F..0xA0).contains(u))
+        .count();
+    (odd * 50 <= units).then_some(enc)
+}
+
+/// The encoding a text starting with `head` declares or shows (byte-order mark, XML
+/// declaration, UTF-16), for decoding it in pieces. `None` when each piece can be decoded
+/// with [`decode`]. Also returns the length of the byte-order mark.
+pub fn declared(head: &[u8]) -> Option<(&'static Encoding, usize)> {
+    if let Some((enc, len)) = Encoding::for_bom(head) {
+        return (enc != UTF_8).then_some((enc, len));
+    }
+    xml_declared_encoding(head)
+        .filter(|e| *e != UTF_8)
+        .or_else(|| unmarked_utf16(head))
+        .map(|e| (e, 0))
 }
 
 /// Decodes `bytes` into text. `force_utf8` treats undeclared, invalid UTF-8 as (lossy) UTF-8
@@ -47,6 +102,13 @@ pub fn decode(bytes: &[u8], force_utf8: bool) -> Decoded<'_> {
     if let Some(enc) = xml_declared_encoding(bytes)
         && enc != UTF_8
     {
+        let (text, _) = enc.decode_without_bom_handling(bytes);
+        return Decoded {
+            text,
+            encoding: enc.name(),
+        };
+    }
+    if let Some(enc) = unmarked_utf16(bytes) {
         let (text, _) = enc.decode_without_bom_handling(bytes);
         return Decoded {
             text,
@@ -116,6 +178,19 @@ mod tests {
         let be: Vec<u8> = [0xFE, 0xFF, 0, b'h', 0, b'i'].to_vec();
         assert_eq!(decode(&be, false).text, "hi");
         assert!(!is_binary(&le));
+    }
+
+    #[test]
+    fn utf16_without_mark() {
+        let le: Vec<u8> = "needle in text\r\n"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        assert_eq!(decode(&le, false).text, "needle in text\r\n");
+        assert!(!is_binary(&le));
+        // Small little-endian numbers are data, not text.
+        let nums: Vec<u8> = (0..64u16).flat_map(u16::to_le_bytes).collect();
+        assert!(is_binary(&nums));
     }
 
     #[test]

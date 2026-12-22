@@ -85,11 +85,95 @@ impl WorkspaceFile {
     }
 }
 
+/// A file that was read, before anything in it is used.
+pub enum Opened {
+    Search(Box<SearchFile>),
+    Tab(Box<TabState>),
+    Workspace(WorkspaceFile),
+}
+
+impl Opened {
+    /// Reads a saved search, tab or workspace, by its file type.
+    pub fn read(path: &Path) -> Result<Opened, String> {
+        let ext = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let mut opened = match ext.as_str() {
+            TAB_EXT => Opened::Tab(Box::new(read::<TabFile>(path, TAB_EXT)?.tab)),
+            WORKSPACE_EXT => Opened::Workspace(read(path, WORKSPACE_EXT)?),
+            _ => Opened::Search(Box::new(read(path, SEARCH_EXT)?)),
+        };
+        opened.each_form(&mut CriteriaForm::clear_local);
+        opened.drop_forbidden();
+        Ok(opened)
+    }
+
+    /// Takes out saved results that the administrator's policy blocks on this computer.
+    fn drop_forbidden(&mut self) {
+        let tabs = match self {
+            Opened::Search(_) => return,
+            Opened::Tab(t) => std::slice::from_mut(&mut **t),
+            Opened::Workspace(w) => &mut w.tabs[..],
+        };
+        for t in tabs {
+            for s in [&mut t.current]
+                .into_iter()
+                .chain(&mut t.back)
+                .chain(&mut t.forward)
+            {
+                s.results.retain(|h| {
+                    let on_disk = h.source.as_ref().map_or(&h.path, |s| &s.container);
+                    wedjat_core::policy::check(on_disk).is_ok()
+                });
+            }
+        }
+    }
+
+    fn each_form(&mut self, f: &mut dyn FnMut(&mut CriteriaForm)) {
+        let mut tab = |t: &mut TabState| {
+            f(&mut t.current.form);
+            for s in t.back.iter_mut().chain(&mut t.forward) {
+                f(&mut s.form);
+            }
+        };
+        match self {
+            Opened::Tab(t) => tab(t),
+            Opened::Workspace(w) => w.tabs.iter_mut().for_each(tab),
+            Opened::Search(s) => {
+                if !s.with_settings {
+                    // Only the criteria of such a file are used.
+                    s.form.clear_programs();
+                }
+                f(&mut s.form);
+            }
+        }
+    }
+
+    /// The programs and scripts that searches of this file would run. A file may come from
+    /// anybody, so these are only used when the user agrees.
+    pub fn programs(&mut self) -> Vec<String> {
+        let mut found = Vec::new();
+        self.each_form(&mut |f| {
+            for p in f.programs() {
+                if !found.contains(&p) {
+                    found.push(p);
+                }
+            }
+        });
+        found
+    }
+
+    pub fn clear_programs(&mut self) {
+        self.each_form(&mut CriteriaForm::clear_programs);
+    }
+}
+
 /// Writes `value` as JSON. Saving a search without settings stores only the criteria fields
 /// that matter; the rest are written too but ignored when loading.
 pub fn write<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
     let text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
-    std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))
+    wedjat_core::paths::write_atomic(path, text.as_bytes())
 }
 
 /// Reads a Wedjat file and checks that it is of the expected kind.
@@ -187,5 +271,14 @@ mod tests {
                 .contains("not a saved tab")
         );
         assert_eq!(file_stem("a/b: c"), "a_b__c");
+        let mut form = form;
+        form.script_code = "function file_filter() end".into();
+        write(&p, &SearchFile::new(form.clone(), false)).unwrap();
+        assert!(Opened::read(&p).unwrap().programs().is_empty());
+        write(&p, &SearchFile::new(form, true)).unwrap();
+        let mut opened = Opened::read(&p).unwrap();
+        assert_eq!(opened.programs().len(), 1);
+        opened.clear_programs();
+        assert!(opened.programs().is_empty());
     }
 }

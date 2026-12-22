@@ -11,16 +11,16 @@
 use wedjat_cli::args;
 
 use args::{Action, Cli};
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Write};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 use wedjat_core::{SearchEvent, Stats};
 use wedjat_report::Exporter;
 
 fn main() -> ExitCode {
-    let argv: Vec<String> = std::env::args().skip(1).collect();
-    let action = match args::parse(&argv) {
+    let action = match wedjat_cli::arguments().and_then(|argv| args::parse(&argv)) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("wedjat-cli: {e}");
@@ -105,19 +105,94 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(cli: Cli) -> Result<Stats, String> {
-    let writer: Box<dyn Write> = match &cli.output {
-        Some(path) => {
-            let file = OpenOptions::new()
+/// Results on their way to a file. They are kept in a temporary file until the search ends:
+/// the output file may be one of the files searched, and a failed search leaves it alone.
+struct Spool {
+    temp: PathBuf,
+    target: PathBuf,
+    append: bool,
+}
+
+impl Spool {
+    /// Prepares writing to `target`. Pipes and devices are written to directly.
+    fn open(target: &Path, append: bool) -> Result<(Box<dyn Write>, Option<Spool>), String> {
+        let cannot = |e: io::Error| format!("cannot write {}: {e}", target.display());
+        match std::fs::metadata(target) {
+            Ok(m) if m.is_dir() => return Err(format!("{} is a folder", target.display())),
+            Ok(m) if !m.is_file() => {
+                let file = OpenOptions::new()
+                    .write(true)
+                    .open(target)
+                    .map_err(cannot)?;
+                return Ok((Box::new(BufWriter::new(file)), None));
+            }
+            Ok(_) => {
+                // Find out now, not after a long search.
+                OpenOptions::new()
+                    .append(true)
+                    .open(target)
+                    .map_err(cannot)?;
+            }
+            Err(_) => {
+                let folder = target
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or(Path::new("."));
+                if !folder.is_dir() {
+                    return Err(format!(
+                        "cannot write {}: there is no folder {}",
+                        target.display(),
+                        folder.display()
+                    ));
+                }
+            }
+        }
+        let temp = wedjat_core::paths::private_temp_dir()?.join("output");
+        let file = File::create(&temp).map_err(|e| format!("{}: {e}", temp.display()))?;
+        Ok((
+            Box::new(BufWriter::new(file)),
+            Some(Spool {
+                temp,
+                target: target.to_path_buf(),
+                append,
+            }),
+        ))
+    }
+
+    /// Puts the finished results in the output file.
+    fn deliver(&self) -> Result<(), String> {
+        let copy = || -> io::Result<()> {
+            let mut from = File::open(&self.temp)?;
+            let mut to = OpenOptions::new()
                 .create(true)
                 .write(true)
-                .append(cli.append)
-                .truncate(!cli.append)
-                .open(path)
-                .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
-            Box::new(BufWriter::new(file))
+                .append(self.append)
+                .truncate(!self.append)
+                .open(&self.target)?;
+            io::copy(&mut from, &mut to)?;
+            Ok(())
+        };
+        copy().map_err(|e| format!("cannot write {}: {e}", self.target.display()))
+    }
+}
+
+impl Drop for Spool {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.temp);
+        if let Some(folder) = self.temp.parent() {
+            // Only goes when it is empty.
+            let _ = std::fs::remove_dir(folder);
         }
-        None => Box::new(BufWriter::new(io::stdout().lock())),
+    }
+}
+
+fn run(cli: Cli) -> Result<Stats, String> {
+    let (writer, spool) = match &cli.output {
+        Some(path) => Spool::open(path, cli.append)?,
+        None => (
+            Box::new(BufWriter::new(io::stdout().lock())) as Box<dyn Write>,
+            None,
+        ),
     };
     let stylesheet = match &cli.xslt {
         Some(p) => Some(
@@ -126,19 +201,12 @@ fn run(cli: Cli) -> Result<Stats, String> {
         None => None,
     };
     let keep_hits = stylesheet.is_some() || cli.copy_to.is_some();
-    let mut options = cli.options;
-    if let Some(name) = &cli.index {
-        let registry = wedjat_index::Registry::load(&wedjat_index::Registry::default_path())?;
-        let entries = registry.resolve(name)?;
-        let (candidates, problems) =
-            wedjat_index::query::candidates_from(&entries, &cli.criteria, &options);
-        if !problems.is_empty() {
-            return Err(problems.join("; "));
-        }
-        wedjat_index::query::options_for(&entries, &mut options);
-        options.restrict_to = Some(candidates);
-    }
-    let search = wedjat_core::start(cli.criteria, options)?;
+    let search = wedjat_cli::start(
+        cli.criteria,
+        cli.options,
+        cli.index.as_deref(),
+        cli.index_check_all,
+    )?;
     let report = cli.export.report;
     // With a stylesheet, results are collected and transformed at the end.
     let (mut exporter, mut writer_for_xslt) = if stylesheet.is_none() {
@@ -190,6 +258,9 @@ fn run(cli: Cli) -> Result<Stats, String> {
                         &stats,
                     )?;
                 }
+                if let Some(s) = &spool {
+                    s.deliver()?;
+                }
                 if let Some(dest) = &cli.copy_to {
                     let summary = wedjat_report::copy::copy_found(
                         &hits,
@@ -211,6 +282,9 @@ fn run(cli: Cli) -> Result<Stats, String> {
                     );
                     for (path, e) in &summary.failed {
                         eprintln!("wedjat-cli: {}: {e}", path.display());
+                    }
+                    if !summary.failed.is_empty() {
+                        return Err("not all files were copied".into());
                     }
                 }
                 if cli.stats {

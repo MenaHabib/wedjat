@@ -1,91 +1,99 @@
 # Feature checklist
 
-Wedjat's planned feature set for version 1.0. An item is ticked when it is implemented, tested and verified on
-Windows, macOS and Linux (or on the platforms noted).
+Wedjat's planned feature set for version 1.0. A ticked item is built and was tried on Linux. **A tick says nothing
+about Windows and macOS:** the code is checked to compile for Windows, but nothing has been run on either system yet.
+That is part of the release work (see [ROADMAP.md](ROADMAP.md)), like the open items here.
 
 ## Search window
 
-- [ ] Simple mode (name, text, locations) and full mode (all criteria and options)
-- [ ] Index mode with search-as-you-type
-- [ ] Several searches open side by side in tabs
-- [ ] Recent values remembered for every criteria field
+- [x] Simple mode (name, text, locations) and full mode (all criteria and options)
+- [x] Index mode with search-as-you-type
+- [x] Several searches open side by side in tabs
+- [x] Recent values remembered for every criteria field
 - [x] Guided search assistant and a regular-expression builder
 
 ## File names
 
-- [ ] Expression types: wildcard, regular expression, Boolean, Boolean of regular expressions, plain text,
+- [x] Expression types: wildcard, regular expression, Boolean, Boolean of regular expressions, plain text,
       whole word, fuzzy
-- [ ] Wildcards: `*`, `?`, `^`/`$` anchors, `;` or `|` for alternatives, `&` for conjunctions, `!` for negation,
+- [x] Wildcards: `*`, `?`, `^`/`$` anchors, `;` or `|` for alternatives, `&` for conjunctions, `!` for negation,
       quotes to protect special characters
-- [ ] Match case on or off; report non-matching names instead
-- [ ] Presets: folders only, files only, documents, music, pictures, videos
-- [ ] Match against the full path instead of the name
-- [ ] Read patterns from a list file (`@file`)
+- [x] Match case on or off; report non-matching names instead
+- [x] Presets: folders only, files only, documents, music, pictures, videos
+- [x] Match against the full path instead of the name
+- [x] Read patterns from a list file (`@file`)
 
 ## Content
 
-- [ ] Boolean expressions: `AND`, `OR`, `NOT`, implicit AND, quoted phrases, parentheses
-- [ ] `FUZZY term` for approximate spelling, with close / medium / loose tolerance
-- [ ] `NEAR` and `NEAR:n` proximity
-- [ ] `REGEX "…"` terms inside Boolean expressions
-- [ ] `LINERANGE:a-b` and `LINERANGE:n+` to restrict part of an expression to some lines
-- [ ] `@file` term lists
-- [ ] `*` and `?` inside terms
-- [ ] Line-by-line or whole-file evaluation
-- [ ] Typographic quotes in pasted expressions treated as plain quotes
-- [ ] Other types: Boolean of regular expressions, whole word, fuzzy, plain text
-- [ ] Regular expressions in Perl-style or classic syntax; accented letters inside character ranges
-- [ ] Multi-line regular expressions with a limit on how many lines a match may span
-- [ ] File digests: MD5, SHA-1, SHA-256, SHA-512, from a list or a list file
-- [ ] Optionally match the file name or path as well as the content
+- [x] Boolean expressions: `AND`, `OR`, `NOT`, implicit AND, quoted phrases, parentheses
+- [x] `FUZZY term` for approximate spelling, with close / medium / loose tolerance
+- [x] `NEAR` and `NEAR:n` proximity
+- [x] `REGEX "…"` terms inside Boolean expressions
+- [x] `LINERANGE:a-b` and `LINERANGE:n+` to restrict part of an expression to some lines
+- [x] `@file` term lists
+- [x] `*` and `?` inside terms
+- [x] Line-by-line or whole-file evaluation
+- [x] Typographic quotes in pasted expressions treated as plain quotes
+- [x] Other types: Boolean of regular expressions, whole word, fuzzy, plain text
+- [x] Regular expressions in Perl-style syntax (look-around, back-references) or classic syntax (without them, and
+      never slow)
+- [ ] Accented letters inside regular-expression character ranges (`[a-z]` finding `é`)
+- [x] Multi-line regular expressions with a limit on how many lines a match may span
+- [x] File digests: MD5, SHA-1, SHA-256, SHA-512, from a list or a list file
+- [x] Optionally match the file name or path as well as the content
 
 ## Locations
 
-- [ ] Several folders and files, separated by `;`
-- [ ] Regular expressions for individual folder levels
-- [ ] `!path` exclusions
-- [ ] `folder:NAME` (only below matching folders) and `skip:NAME` (prune matching folders)
-- [ ] `@file` location lists
-- [ ] Standard folders such as `<Documents>`, `<Desktop>`, `<AllDrives>` on every OS
-- [ ] Environment variables (`%VAR%`, `${VAR}`)
-- [ ] Global filters applied to every search, each switchable
+- [x] Several folders and files, separated by `;`
+- [x] Regular expressions for individual folder levels
+- [x] `!path` exclusions
+- [x] `folder:NAME` (only below matching folders) and `skip:NAME` (prune matching folders)
+- [x] `@file` location lists
+- [x] Standard folders such as `<Documents>`, `<Desktop>`, `<AllDrives>` on every OS
+- [x] Environment variables (`%VAR%`, `${VAR}`)
+- [x] Extra location filters for a search in `wedjat-cli` (`--filter`)
+- [ ] Filters in the app that apply to every search, each switchable
+- [x] Subfolders on or off
 - [ ] Editor for long location lists; load and save them
-- [ ] Network shares and UNC paths; subfolders on or off
+- [ ] Network shares and UNC paths (built, not tried)
 
 ## Dates, sizes and attributes
 
-- [ ] Modified, created and accessed dates, each with an earliest and latest value
-- [ ] Fixed dates and relative ones (`today -2 days`, `start of month`, `end of week`, `now -3 hours`),
+- [x] Modified, created and accessed dates, each with an earliest and latest value
+- [x] Fixed dates and relative ones (`today -2 days`, `start of month`, `end of week`, `now -3 hours`),
       evaluated when the search starts
-- [ ] Minimum and maximum size
-- [ ] Attributes that must be set or must be absent: archive, compressed, encrypted, indexed, folder, hidden,
+- [x] Minimum and maximum size
+- [x] Attributes that must be set or must be absent: archive, compressed, encrypted, indexed, folder, hidden,
       offline, read-only, system, sparse (Windows), with the closest equivalents on macOS and Linux
 
 ## Engine
 
-- [ ] Multi-threaded; configurable thread count and process priority
-- [ ] Scheduling: pipelined (default), inline, or sorted by name, size, modification date or folder depth
-- [ ] Counting every match can be switched off for speed
-- [ ] Memory limit that trims results on very large searches
-- [ ] Limits on lines kept per file and characters shown per line
-- [ ] Line endings: CR LF, LF, and optionally a lone CR
-- [ ] Symbolic links followed or not; long paths
-- [ ] Optionally skip binary files
-- [ ] Text encodings: byte-order marks (UTF-8, UTF-16 LE/BE), XML declarations, UTF-8 detection, per-extension default
+- [x] Multi-threaded; configurable thread count
+- [ ] Process priority
+- [x] Scheduling: pipelined (default), inline, or sorted by name, size, modification date or folder depth
+- [x] Counting every match can be switched off for speed
+- [x] Memory limit for matching lines on very large searches: beyond it files are still found, without their lines
+- [x] Limits on lines kept per file and characters shown per line
+- [x] Line endings: CR LF, LF, and optionally a lone CR
+- [x] Symbolic links followed or not
+- [ ] Paths longer than 260 characters on Windows (built, not tried)
+- [x] Optionally skip binary files
+- [x] Text encodings: byte-order marks (UTF-8, UTF-16 LE/BE), XML declarations, UTF-8 detection, per-extension default
 
 ## File formats
 
-- [ ] Word, Excel and PowerPoint (current and legacy formats)
-- [ ] OpenDocument
-- [ ] PDF, including non-Latin text
-- [ ] RTF; HTML and XML (markup searchable, or text only)
-- [ ] EPUB, MOBI, OneNote
-- [ ] Image metadata (EXIF)
-- [ ] Raw search inside zip-based documents when the document reader is off
-- [ ] Fallback to the raw bytes when the converted text has no match
-- [ ] Choice of reader per format
-- [ ] Readers isolated in a separate process so a bad file cannot crash the app
-- [ ] Converted-text cache: compressed, refreshed when a file changes, size limit per document, expiry
+- [x] Word, Excel and PowerPoint (current and legacy formats)
+- [x] OpenDocument
+- [x] PDF
+- [ ] PDF text as exact as on the page, through pdfium
+- [x] RTF; HTML and XML (markup searchable, or text only)
+- [x] EPUB, MOBI, OneNote
+- [x] Image metadata (EXIF)
+- [x] Raw search inside zip-based documents when the document reader is off
+- [x] Fallback to the raw bytes when the converted text has no match
+- [x] Choice of reader per format
+- [x] Readers isolated in a separate process so a bad file cannot crash the app
+- [x] Converted-text cache: compressed, refreshed when a file changes, size limit per document, expiry
 
 ## Archives and email
 
@@ -110,18 +118,21 @@ Windows, macOS and Linux (or on the platforms noted).
 
 ## Results
 
-- [ ] Result table with sortable, configurable columns, including owner, name length, path length, folder depth,
-      product and file version, last author, and created/accessed dates
-- [ ] Per-column filters as you type: Boolean text, numeric ranges with size units, date ranges including relative dates
-- [ ] Folders listed before files
-- [ ] Native context menus; drag and drop and copy/paste of results
-- [ ] Detail pane beside or below the results, or hidden
-- [ ] Overview: counts and sizes found, searched, checked and pending, timings, errors and warnings
-- [ ] Matches: highlighted matching lines, expandable surrounding lines, line numbers, open at a line
-- [ ] Viewer: the whole file with matches highlighted, a second search, an overview bar, word wrap,
-      next/previous match, separate highlighting for each search, font and tab size
+- [x] Result table with sortable columns: name, folder, matches, size, modified, type, created, accessed
+- [ ] Choosing which columns are shown; more of them: owner, name length, path length, folder depth, product and file
+      version, last author
+- [x] Per-column filters as you type: Boolean text, numeric ranges with size units, date ranges including relative dates
+- [x] Folders listed before files
+- [x] Context menu: open, open in editor, show in folder, view, copy path or name
+- [ ] The system's own context menu; drag and drop and copy/paste of the files themselves
+- [x] Detail pane beside or below the results, or hidden
+- [x] Overview: counts and sizes found, searched, checked and pending, timings, errors and warnings
+- [x] Matches: highlighted matching lines, expandable surrounding lines, line numbers, open at a line
+- [x] Viewer: the whole file with matches highlighted, a second search, an overview bar, word wrap,
+      next/previous match, separate highlighting for each search
+- [ ] Font and tab size of the viewer
 - [x] Syntax colouring for source code
-- [ ] Image gallery
+- [x] Image gallery
 - [ ] Document preview with highlighted matches
 - [x] A colour per search term (bold is not offered: the toolkit has no bold monospace face)
 - [x] Refine: run a new search within all results or only the selected ones (archive and mail entries included)
@@ -140,7 +151,7 @@ Windows, macOS and Linux (or on the platforms noted).
 - [x] Output encodings: ASCII, UTF-8 with or without BOM, UTF-16 LE/BE
 - [x] Custom export formats through XSLT, with example templates (pure-Rust processor; `xsl:include` and
       `xsl:import` are not resolved)
-- [x] Copy found files to a folder or a ZIP: flat or with folder structure; overwrite, number or skip duplicates;
+- [x] Copy found files to a folder or a ZIP (an existing ZIP keeps its files, and new ones are added): flat or with folder structure; overwrite, number or skip duplicates;
       keep file times and the read-only flag; optionally copy the archive or mail file of entries found inside
 - [ ] Keep hidden, system and archive attributes on copies (Windows)
 - [x] Reports: found files, matching lines (grouped or tabular), term statistics overall and per file (counted from
@@ -152,7 +163,10 @@ Windows, macOS and Linux (or on the platforms noted).
 - [x] Several named indexes (locations, file types, archives, email and attachments, names-only indexes; files that
       cannot be read as text are indexed by name). Case-sensitive searches work with any index: the index finds
       candidates and the exact match, case included, is checked on the files
-- [x] Searches with an index give the same results as without it (candidates are checked by the search engine)
+- [x] Files found with an index are checked by the search engine, so every result is a real match. An index can still
+      leave files out: files changed or added since the last update, files outside its locations or types, and files
+      whose words it does not hold (over its size limit, or not readable as text). The last are counted in a message,
+      and the option to check all files searches them too
 - [x] Groups of indexes
 - [x] Incremental updates: only new and changed files are read; unchanged archives are not reopened
 - [x] Scheduled updates and live monitoring while Wedjat is open; `wedjat-idx update` for the system's task scheduler
@@ -171,10 +185,11 @@ Windows, macOS and Linux (or on the platforms noted).
 - [ ] Optional replacement of the system search on Windows
 - [x] Sound and desktop notification when the first file is found and when a search ends
 - [x] Open a file at a line in an external editor, with presets for common editors
-- [x] Scripting hooks for custom name and line matching (sandboxed Lua 5.4)
+- [x] Scripting hooks for custom name and line matching (Lua 5.4 without access to files, programs or the network)
+- [x] Saved searches, tabs and workspaces ask before they use programs or scripts they contain
 - [x] Extensibility: external converter programs, C API, C# wrapper
 - [x] Administrator policies: allowed and blocked search paths; turning off scripts, converters and indexing
 - [x] Configurable data folders (`WEDJAT_HOME`) and a portable mode
 - [x] History settings: values kept per field, clearing on exit, reopening the last search
 - [x] Phone and media-device (MTP) search on Windows (not yet tried with a real device)
-- [ ] Network drives and UNC paths
+- [ ] Trying everything on real network drives

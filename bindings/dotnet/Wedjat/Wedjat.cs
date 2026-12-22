@@ -46,6 +46,28 @@ public sealed record SearchResult(IReadOnlyList<FoundItem> Items, IReadOnlyList<
 /// <summary>Raised when Wedjat rejects the options or cannot search.</summary>
 public sealed class WedjatException(string message) : Exception(message);
 
+/// <summary>Owns a search of the native library. The runtime keeps it alive while a call uses
+/// it and releases it exactly once, even when it is never disposed.</summary>
+internal sealed class SearchHandle : SafeHandle
+{
+    public SearchHandle() : base(IntPtr.Zero, ownsHandle: true) { }
+
+    internal static SearchHandle From(IntPtr p)
+    {
+        var h = new SearchHandle();
+        h.SetHandle(p);
+        return h;
+    }
+
+    public override bool IsInvalid => handle == IntPtr.Zero;
+
+    protected override bool ReleaseHandle()
+    {
+        Native.SearchFree(handle);
+        return true;
+    }
+}
+
 internal static class Native
 {
     private const string Lib = "wedjat";
@@ -57,10 +79,10 @@ internal static class Native
     internal static extern IntPtr SearchStart(byte[] argsJson, out IntPtr error);
 
     [DllImport(Lib, EntryPoint = "wedjat_search_next")]
-    internal static extern IntPtr SearchNext(IntPtr search, uint timeoutMs);
+    internal static extern IntPtr SearchNext(SearchHandle search, uint timeoutMs);
 
     [DllImport(Lib, EntryPoint = "wedjat_search_cancel")]
-    internal static extern void SearchCancel(IntPtr search);
+    internal static extern void SearchCancel(SearchHandle search);
 
     [DllImport(Lib, EntryPoint = "wedjat_search_free")]
     internal static extern void SearchFree(IntPtr search);
@@ -90,9 +112,9 @@ internal static class Native
 /// <summary>A running search. Dispose it when done.</summary>
 public sealed class Search : IDisposable
 {
-    private IntPtr _handle;
+    private readonly SearchHandle _handle;
 
-    private Search(IntPtr handle) => _handle = handle;
+    private Search(SearchHandle handle) => _handle = handle;
 
     /// <summary>The Wedjat library version.</summary>
     public static string LibraryVersion => Marshal.PtrToStringUTF8(Native.Version()) ?? "";
@@ -103,7 +125,7 @@ public sealed class Search : IDisposable
         var handle = Native.SearchStart(Native.Utf8Z(JsonSerializer.Serialize(options)), out var error);
         if (handle == IntPtr.Zero)
             throw new WedjatException(Native.Take(error) ?? "the search could not start");
-        return new Search(handle);
+        return new Search(SearchHandle.From(handle));
     }
 
     /// <summary>Runs a search to the end and returns all results.</summary>
@@ -123,8 +145,16 @@ public sealed class Search : IDisposable
     {
         while (true)
         {
-            if (_handle == IntPtr.Zero) yield break;
-            var json = Native.Take(Native.SearchNext(_handle, 250));
+            string? json;
+            try
+            {
+                if (_handle.IsClosed) yield break;
+                json = Native.Take(Native.SearchNext(_handle, 250));
+            }
+            catch (ObjectDisposedException)
+            {
+                yield break; // disposed by another thread
+            }
             if (json is null) continue;
             var ev = ParseEvent(json);
             yield return ev;
@@ -135,17 +165,21 @@ public sealed class Search : IDisposable
     /// <summary>Asks the search to stop; a <see cref="FinishedEvent"/> still follows.</summary>
     public void Cancel()
     {
-        if (_handle != IntPtr.Zero) Native.SearchCancel(_handle);
+        try
+        {
+            if (!_handle.IsClosed) Native.SearchCancel(_handle);
+        }
+        catch (ObjectDisposedException)
+        {
+            // Disposing it stopped the search.
+        }
     }
 
     /// <inheritdoc />
     public void Dispose()
     {
-        if (_handle != IntPtr.Zero)
-        {
-            Native.SearchFree(_handle);
-            _handle = IntPtr.Zero;
-        }
+        Cancel();
+        _handle.Dispose();
     }
 
     private static SearchEvent ParseEvent(string json)

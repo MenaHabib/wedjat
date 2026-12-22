@@ -343,6 +343,7 @@ fn section(ui: &mut Ui, title: &str, open: bool, add: impl FnOnce(&mut Ui)) {
 pub fn options_drawer(app: &mut WedjatApp, ui: &mut Ui) {
     let app_choices = app.indexes.choices();
     let probe = &mut app.ocr_probe;
+    let script_check = &mut app.script_check;
     let f = &mut app.tabs[app.active].form;
     egui::ScrollArea::vertical().show(ui, |ui| {
         ui.add_space(6.0);
@@ -519,8 +520,8 @@ pub fn options_drawer(app: &mut WedjatApp, ui: &mut Ui) {
             let o = &mut f.documents.ocr;
             ui.checkbox(&mut o.enabled, "Recognise text in pictures and scanned PDFs")
                 .on_hover_text("Uses the Tesseract program. Slow the first time; the text is cached.");
-            probe.check(&o.tesseract);
-            match &probe.result {
+            let tesseract = probe.check(ui.ctx(), &o.tesseract);
+            match &tesseract {
                 Some(Ok((exe, version, _))) => {
                     ui.label(RichText::new(format!("{version} · {}", exe.display())).small().weak());
                 }
@@ -530,7 +531,7 @@ pub fn options_drawer(app: &mut WedjatApp, ui: &mut Ui) {
                 None => {}
             }
             ui.add_enabled_ui(o.enabled, |ui| {
-                let langs = match &probe.result {
+                let langs = match &tesseract {
                     Some(Ok((_, _, l))) => l.clone(),
                     _ => Vec::new(),
                 };
@@ -567,6 +568,7 @@ pub fn options_drawer(app: &mut WedjatApp, ui: &mut Ui) {
                             .hint_text("found automatically")
                             .desired_width(150.0),
                     );
+                    probe.typing = resp.has_focus();
                     if resp.changed() {
                         o.tesseract = (!path.trim().is_empty()).then(|| std::path::PathBuf::from(path.trim()));
                     }
@@ -676,31 +678,38 @@ pub fn options_drawer(app: &mut WedjatApp, ui: &mut Ui) {
                 }
                 if ui.small_button("Load…").clicked()
                     && let Some(p) = rfd::FileDialog::new().add_filter("Lua script", &["lua"]).pick_file()
-                    && let Ok(code) = std::fs::read_to_string(p)
                 {
-                    f.script_code = code;
+                    match std::fs::read_to_string(&p) {
+                        Ok(code) => f.script_code = code,
+                        Err(e) => app.notice = Some(format!("⚠ {}: {e}", p.display())),
+                    }
                 }
                 if ui.small_button("Save…").clicked()
                     && let Some(p) = rfd::FileDialog::new()
                         .add_filter("Lua script", &["lua"])
                         .set_file_name("filter.lua")
                         .save_file()
+                    && let Err(e) = wedjat_core::paths::write_atomic(&p, f.script_code.as_bytes())
                 {
-                    let _ = std::fs::write(p, &f.script_code);
+                    app.notice = Some(format!("⚠ {e}"));
                 }
                 if ui.small_button("Clear").clicked() {
                     f.script_code.clear();
                 }
             });
-            if !f.script_code.trim().is_empty()
-                && let Err(e) = wedjat_script::Script::compile(&f.script_code, &f.script_param)
-            {
-                ui.colored_label(ui.visuals().error_fg_color, RichText::new(e).small());
+            if !f.script_code.trim().is_empty() {
+                let script = (f.script_code.clone(), f.script_param.clone());
+                script_check.ask(ui.ctx(), &script, |(code, param)| {
+                    wedjat_script::Script::compile(&code, &param).map(|_| ())
+                });
+                if let Some(Err(e)) = script_check.value() {
+                    ui.colored_label(ui.visuals().error_fg_color, RichText::new(e).small());
+                }
             }
         });
         section(ui, "Index", false, |ui| {
             ui.label(
-                RichText::new("Use an index to find candidate files quickly. Results are the same; files changed since the index was last updated may be missed.")
+                RichText::new("Use an index to find candidate files quickly. Only files the index holds are found, as they were at its last update; the messages of the search tell what it leaves out.")
                     .small()
                     .weak(),
             );
@@ -713,6 +722,14 @@ pub fn options_drawer(app: &mut WedjatApp, ui: &mut Ui) {
                         ui.selectable_value(&mut f.index, c.clone(), c);
                     }
                 });
+            ui.add_enabled(
+                !f.index.is_empty(),
+                egui::Checkbox::new(
+                    &mut f.index_check_all,
+                    "Also search files without words in the index",
+                ),
+            )
+            .on_hover_text("Binary files and files over the index's size limit; slower");
         });
         section(ui, "Folders and speed", false, |ui| {
             ui.checkbox(&mut f.follow_links, "Follow symbolic links");

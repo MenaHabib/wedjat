@@ -79,14 +79,35 @@ pub fn docx(bytes: &[u8]) -> Result<String, String> {
     if parts.is_empty() {
         return Err("no document body found".into());
     }
+    parts_text(&mut archive, parts, &WORD_RULES)
+}
+
+/// The text of several parts. A damaged part keeps the text before the damage and doesn't stop
+/// the others from being read; it is an error only when no part gave any text.
+fn parts_text<'n>(
+    archive: &mut Archive<'_>,
+    parts: impl IntoIterator<Item = &'n String>,
+    rules: &Rules<'_>,
+) -> Result<String, String> {
     let mut out = String::new();
+    let mut first_error = None;
     for name in parts {
-        if let Some(data) = read_part(&mut archive, name) {
-            xml::text(&data, &WORD_RULES, &mut out)?;
-            out.push('\n');
+        match read_part(archive, name) {
+            Some(data) => {
+                if let Err(e) = xml::text(&data, rules, &mut out) {
+                    first_error.get_or_insert(e);
+                }
+                out.push('\n');
+            }
+            None => {
+                first_error.get_or_insert_with(|| format!("the part {name} cannot be read"));
+            }
         }
     }
-    Ok(out)
+    match first_error {
+        Some(e) if out.trim().is_empty() => Err(e),
+        _ => Ok(out),
+    }
 }
 
 const SLIDE_RULES: Rules<'static> = Rules {
@@ -114,17 +135,8 @@ pub fn pptx(bytes: &[u8]) -> Result<String, String> {
     if slides.is_empty() {
         return Err("no slides found".into());
     }
-    let mut out = String::new();
-    for name in slides
-        .iter()
-        .chain(pick("ppt/notesSlides/notesSlide").iter())
-    {
-        if let Some(data) = read_part(&mut archive, name) {
-            xml::text(&data, &SLIDE_RULES, &mut out)?;
-            out.push('\n');
-        }
-    }
-    Ok(out)
+    let notes = pick("ppt/notesSlides/notesSlide");
+    parts_text(&mut archive, slides.iter().chain(&notes), &SLIDE_RULES)
 }
 
 const ODF_RULES: Rules<'static> = Rules {
@@ -166,7 +178,9 @@ pub fn epub(bytes: &[u8]) -> Result<String, String> {
             .unwrap_or_default();
         chapters = spine(&opf)
             .into_iter()
-            .map(|href| format!("{base}{}", href.split('#').next().unwrap_or(&href)))
+            .map(|href| part_path(&base, &href))
+            // Fall back to all chapters when the package lists files that aren't there.
+            .filter(|n| all.contains(n))
             .collect();
     }
     if chapters.is_empty() {
@@ -189,6 +203,38 @@ pub fn epub(bytes: &[u8]) -> Result<String, String> {
         }
     }
     Ok(out)
+}
+
+/// The path of a part from a link in the package: percent-decoded, with `.` and `..` resolved.
+fn part_path(base: &str, href: &str) -> String {
+    let href = href.split('#').next().unwrap_or(href);
+    let bytes = href.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |b: Option<&u8>| b.and_then(|b| char::from(*b).to_digit(16));
+        if bytes[i] == b'%'
+            && let (Some(a), Some(b)) = (hex(bytes.get(i + 1)), hex(bytes.get(i + 2)))
+        {
+            decoded.push((a * 16 + b) as u8);
+            i += 3;
+        } else {
+            decoded.push(bytes[i]);
+            i += 1;
+        }
+    }
+    let full = format!("{base}{}", String::from_utf8_lossy(&decoded));
+    let mut parts: Vec<&str> = Vec::new();
+    for p in full.split('/') {
+        match p {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            p => parts.push(p),
+        }
+    }
+    parts.join("/")
 }
 
 /// The chapter hrefs of an OPF package, in spine order.

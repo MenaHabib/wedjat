@@ -8,6 +8,9 @@
  * array of strings, for example:  ["--text", "invoice AND paid", "--name", "*.pdf", "C:\\Docs"]
  * Results come back as JSON text (UTF-8). Free every returned string with wedjat_string_free
  * and every search with wedjat_search_free.
+ *
+ * A search may be used from several threads at once (for example, one waits for events while
+ * another cancels), but nothing may use it during or after wedjat_search_free.
  */
 #ifndef WEDJAT_H
 #define WEDJAT_H
@@ -34,7 +37,7 @@ char *wedjat_search_next(WedjatSearch *search, uint32_t timeout_ms);
 /* Asks the search to stop; a "finished" event still follows. */
 void wedjat_search_cancel(WedjatSearch *search);
 
-/* Stops (if needed) and releases a search. */
+/* Stops (if needed) and releases a search; waits until its threads have ended. */
 void wedjat_search_free(WedjatSearch *search);
 
 /* Runs a search to the end: {"items":[...],"messages":[...],"stats":{...}}. */

@@ -134,7 +134,8 @@ pub enum SearchMethod {
     Pipelined,
     /// Each file is content-searched by the thread that found it.
     Inline,
-    /// All files are found first, then searched in the chosen order (exact progress).
+    /// All files are found first, then searched and reported in the chosen order (exact
+    /// progress). Entries of archives and mail files follow the file that holds them.
     Sorted(OrderBy),
 }
 
@@ -357,6 +358,12 @@ pub struct SearchOptions {
     /// Search only these items (paths of earlier results, including paths inside containers)
     /// instead of walking the locations. Used to refine a search within its results.
     pub restrict_to: Option<Vec<PathBuf>>,
+    /// Memory for file contents being searched at the same time, in bytes. Larger files are
+    /// searched one at a time, and in pieces where the expression allows it.
+    pub max_memory: u64,
+    /// Memory for the matching lines of all results, in bytes. Files found after that are
+    /// listed without their lines.
+    pub max_result_bytes: u64,
 }
 
 impl Default for SearchOptions {
@@ -393,6 +400,8 @@ impl Default for SearchOptions {
             documents: DocumentOptions::default(),
             containers: ContainerOptions::default(),
             restrict_to: None,
+            max_memory: 1024 * 1024 * 1024,
+            max_result_bytes: 1024 * 1024 * 1024,
             script: None,
         }
     }

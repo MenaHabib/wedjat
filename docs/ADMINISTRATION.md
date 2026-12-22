@@ -26,10 +26,20 @@ An administrator can limit what Wedjat searches and which features it offers. Po
 | `DisableExternalConverters` | Converter programs are turned off |
 | `DisableIndexing` | Indexes cannot be created or updated |
 
-Paths may use `~` and environment variables (`%USERPROFILE%`, `${HOME}`).
+Paths may use `~` and environment variables (`%USERPROFILE%`, `${HOME}`). Users can change their environment
+variables, so write rules that matter as fixed paths.
+
+- Links and `..` do not get around the rules: the folder a path really leads to counts. The rules also apply to files
+  found with an index, to viewing and opening files, and to entries inside archives.
+- A policy that cannot be read, or that has an unknown setting (a typing error, for example), blocks every search
+  until it is corrected, and Wedjat says what is wrong.
+- When there is no policy, the file named by the environment variable `WEDJAT_POLICY_FILE` is used. It is meant for
+  trying out policies: it cannot loosen one that is installed.
+- The policies limit Wedjat only. Use the system's file permissions to keep files from users.
 
 - **Windows:** registry key `HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Wedjat` (and `HKEY_CURRENT_USER\...`). The path
-  lists are multi-string values (or text separated by `;`); the switches are DWORD values (1 = on).
+  lists are multi-string values (or text separated by `;`); the switches are DWORD values (1 = on). A user's own key
+  can only make the computer's policy stricter.
 - **macOS:** a configuration profile for the domain `com.wedjat.policy` (arrays and booleans), or
   `/Library/Application Support/Wedjat/policy.json`.
 - **Linux:** `/etc/wedjat/policy.json`, for example:
@@ -41,6 +51,12 @@ Paths may use `~` and environment variables (`%USERPROFILE%`, `${HOME}`).
   "DisableScripts": true
 }
 ```
+
+## Files from others
+
+Saved searches, tabs and workspaces can name converter programs, a Tesseract program and a filter script. Wedjat shows
+them and asks before it uses them. An index kept by someone else never brings its own programs: only those set on this
+computer are run.
 
 ## File manager menus and file types
 

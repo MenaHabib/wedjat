@@ -11,6 +11,7 @@
 //! copying found files to a folder or a ZIP. Results are written as they arrive, so exports of
 //! any size use little memory.
 
+use std::borrow::Borrow;
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::time::SystemTime;
@@ -314,15 +315,30 @@ pub fn format_time(t: Option<SystemTime>) -> String {
         .unwrap_or_default()
 }
 
+/// Text that a spreadsheet would run as a formula gets a leading apostrophe, which marks it as
+/// text: file names and contents may come from anybody.
+fn as_text(s: &str) -> std::borrow::Cow<'_, str> {
+    if s.starts_with(['=', '+', '-', '@', '\t', '\r']) && s.parse::<f64>().is_err() {
+        format!("'{s}").into()
+    } else {
+        s.into()
+    }
+}
+
 fn csv_field(s: &str) -> String {
+    let s = as_text(s);
     if s.contains([',', '"', '\n', '\r']) {
         format!("\"{}\"", s.replace('"', "\"\""))
     } else {
-        s.to_string()
+        s.into_owned()
     }
 }
 
 fn tab_field(s: &str) -> String {
+    one_line(&as_text(s))
+}
+
+fn one_line(s: &str) -> String {
     s.replace(['\t', '\r', '\n'], " ")
 }
 
@@ -335,8 +351,11 @@ pub(crate) fn xml_escape(s: &str) -> String {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&apos;"),
-            c if (c as u32) < 0x20 && !matches!(c, '\t' | '\n' | '\r') => {
-                out.push_str(&format!("&#x{:X};", c as u32));
+            // XML 1.0 can't hold these, not even as references.
+            c if (c as u32) < 0x20 && !matches!(c, '\t' | '\n' | '\r')
+                || matches!(c, '\u{fffe}' | '\u{ffff}') =>
+            {
+                out.push(char::REPLACEMENT_CHARACTER);
             }
             c => out.push(c),
         }
@@ -546,7 +565,7 @@ impl<W: Write> Exporter<W> {
         match self.opts.format {
             Format::Text if self.opts.layout == Layout::Rows && content && !lines.is_empty() => {
                 for l in lines {
-                    s.push_str(&format!("{path}\t{}\t{}\n", l.number, tab_field(&l.text)));
+                    s.push_str(&format!("{path}\t{}\t{}\n", l.number, one_line(&l.text)));
                 }
             }
             Format::Text => {
@@ -828,17 +847,17 @@ impl<W: Write> Exporter<W> {
 }
 
 /// Exports a complete set of results in one call (for saved results, the clipboard, printing).
-pub fn export_all<W: Write>(
+pub fn export_all<W: Write, H: Borrow<FileHit>>(
     writer: W,
     opts: ExportOptions,
-    hits: &[FileHit],
+    hits: &[H],
     messages: &[Message],
     stats: &Stats,
 ) -> io::Result<W> {
     let mut e = Exporter::new(writer, opts);
     e.begin()?;
     for h in hits {
-        e.file(h)?;
+        e.file(h.borrow())?;
     }
     for m in messages {
         e.message(m)?;
@@ -849,11 +868,11 @@ pub fn export_all<W: Write>(
 
 /// Exports through an XSLT stylesheet: the results are written as XML, transformed, and the
 /// result is written in the chosen encoding.
-pub fn export_with_xslt<W: Write>(
+pub fn export_with_xslt<W: Write, H: Borrow<FileHit>>(
     writer: W,
     opts: ExportOptions,
     stylesheet: &str,
-    hits: &[FileHit],
+    hits: &[H],
     messages: &[Message],
     stats: &Stats,
 ) -> Result<W, String> {
@@ -1025,5 +1044,14 @@ mod tests {
             String::from_utf8(e.into_inner()).unwrap(),
             "error: /x: denied\n"
         );
+    }
+
+    #[test]
+    fn hostile_text() {
+        assert_eq!(csv_field("=1+1"), "'=1+1");
+        assert_eq!(csv_field("@a,b"), "\"'@a,b\"");
+        assert_eq!(tab_field("+cmd\tx"), "'+cmd x");
+        assert_eq!(csv_field("-12.5"), "-12.5");
+        assert_eq!(xml_escape("a\u{1}<b"), "a\u{fffd}&lt;b");
     }
 }

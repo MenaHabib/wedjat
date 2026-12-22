@@ -15,5 +15,8 @@ image.workspace = true
 flate2.workspace = true
 tempfile.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
+
 [lints]
 workspace = true

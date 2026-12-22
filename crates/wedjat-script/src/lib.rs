@@ -14,10 +14,15 @@
 //! ```
 //!
 //! `param` is the text given with the script. Scripts run in a sandbox: only the `string`,
-//! `table`, `math` and `utf8` libraries are available (no files, programs or network), memory
-//! is limited, and a call that runs too long is stopped.
+//! `table`, `math` and `utf8` libraries and the basic functions are available (no files,
+//! programs or network), memory is limited, and a call that runs too long is stopped. To keep
+//! it that way, functions that load code (`load`, `dofile`, …), catch errors (`pcall`,
+//! `xpcall`) or set metatables are left out.
+
+mod pattern;
 
 use mlua::{Function, HookTriggers, Lua, LuaOptions, StdLib, VmState};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -42,6 +47,57 @@ function line_filter(number, text, param)
   return string.sub(trimmed, 1, 2) ~= "//" and string.sub(trimmed, 1, 1) ~= "#"
 end
 "##;
+
+/// The basic functions that scripts may use.
+const BASIC: &[&str] = &[
+    "assert", "error", "ipairs", "next", "pairs", "rawequal", "rawget", "rawlen", "rawset",
+    "select", "tonumber", "tostring", "type", "string", "table", "math", "utf8", "_G", "_VERSION",
+];
+
+/// Most items a `table` function moves in one call.
+const MAX_MOVED: i64 = 10_000_000;
+
+/// Fails when the call that started at `started` has run too long.
+fn in_time(started: &AtomicU64, epoch: Instant) -> mlua::Result<()> {
+    let s = started.load(Ordering::Relaxed);
+    let now = epoch.elapsed().as_millis() as u64;
+    if s != 0 && now.saturating_sub(s) > CALL_LIMIT.as_millis() as u64 {
+        return Err(mlua::Error::runtime(
+            "the script took too long and was stopped",
+        ));
+    }
+    Ok(())
+}
+
+/// Takes out everything that reaches outside the script or can't be stopped in time.
+fn restrict(lua: &Lua, tick: &pattern::Ticker) -> mlua::Result<()> {
+    let globals = lua.globals();
+    let names: Vec<mlua::Value> = globals
+        .pairs::<mlua::Value, mlua::Value>()
+        .map(|p| p.map(|(k, _)| k))
+        .collect::<mlua::Result<_>>()?;
+    for name in names {
+        let keep = matches!(&name, mlua::Value::String(s)
+            if s.to_str().is_ok_and(|s| BASIC.contains(&&*s)));
+        if !keep {
+            globals.raw_set(name, mlua::Value::Nil)?;
+        }
+    }
+    pattern::install(lua, tick, MEMORY_LIMIT)?;
+    let table: mlua::Table = globals.get("table")?;
+    let mover: Function = table.get("move")?;
+    table.set(
+        "move",
+        lua.create_function(
+            move |_, (a, f, e, t, b): (mlua::Table, i64, i64, i64, Option<mlua::Table>)| {
+                if e.saturating_sub(f) > MAX_MOVED {
+                    return Err(mlua::Error::runtime("too many elements to move"));
+                }
+                mover.call::<mlua::Table>((a, f, e, t, b))
+            },
+        )?,
+    )
+}
 
 /// A compiled script.
 pub struct Script {
@@ -69,18 +125,15 @@ impl Script {
         lua.set_hook(
             HookTriggers::new().every_nth_instruction(10_000),
             move |_, _| {
-                let s = watch.load(Ordering::Relaxed);
-                if s != 0 {
-                    let now = epoch.elapsed().as_millis() as u64;
-                    if now.saturating_sub(s) > CALL_LIMIT.as_millis() as u64 {
-                        return Err(mlua::Error::runtime(
-                            "the script took too long and was stopped",
-                        ));
-                    }
-                }
+                in_time(&watch, epoch)?;
                 Ok(VmState::Continue)
             },
         )
+        .map_err(|e| e.to_string())?;
+        restrict(&lua, &{
+            let watch = started.clone();
+            Rc::new(move || in_time(&watch, epoch))
+        })
         .map_err(|e| e.to_string())?;
         // Loading also runs the top level, which counts as a call.
         started.store(epoch.elapsed().as_millis() as u64 + 1, Ordering::Relaxed);
@@ -172,5 +225,84 @@ mod tests {
         );
         let slow = Script::compile("function line_filter() while true do end end", "").unwrap();
         assert!(slow.accepts_line(1, "x").unwrap_err().contains("too long"));
+    }
+
+    /// Runs `code`, which returns whether something holds.
+    fn holds(code: &str) -> Result<bool, String> {
+        Script::compile(&format!("function file_filter() {code} end"), "")?.accepts_file("a", "b")
+    }
+
+    #[test]
+    fn nothing_outside_the_sandbox() {
+        for name in [
+            "io",
+            "os",
+            "debug",
+            "package",
+            "coroutine",
+            "require",
+            "load",
+            "loadfile",
+            "dofile",
+            "pcall",
+            "xpcall",
+            "print",
+            "warn",
+            "collectgarbage",
+            "setmetatable",
+            "getmetatable",
+        ] {
+            assert_eq!(holds(&format!("return {name} == nil")), Ok(true), "{name}");
+        }
+    }
+
+    #[test]
+    fn hopeless_patterns_are_stopped() {
+        let e =
+            holds("return string.find(string.rep('a', 5000), string.rep('.-', 12) .. 'b') ~= nil");
+        assert!(e.unwrap_err().contains("too long"));
+        assert!(holds("table.move({}, 1, math.maxinteger - 1, 2) return true").is_err());
+        assert_eq!(holds("return string.rep('', 1 << 60) == ''"), Ok(true));
+    }
+
+    #[test]
+    fn patterns_work_as_documented() {
+        for check in [
+            "string.find('hello world', 'wor') == 7",
+            "select(2, string.find('hello', 'l+')) == 4",
+            "string.find('a.b', '.', 1, true) == 2",
+            "string.find('abc', '', 10) == nil",
+            "string.find('abc', 'b', -2) == 2",
+            "string.match('key = value', '^(%w+)%s*=%s*(%w+)$') == 'key'",
+            "select(2, string.match('key = value', '^(%w+)%s*=%s*(%w+)$')) == 'value'",
+            "string.match('  trim  ', '^%s*(.-)%s*$') == 'trim'",
+            "string.match('hello', '()ll()') == 3",
+            "string.match('f(a(b)c)d', '%b()') == '(a(b)c)'",
+            "string.match('THE (quick) fox', '%f[%a]%a+', 5) == 'quick'",
+            "string.match('2026-12-22', '[^%-]+$') == '22'",
+            "string.match('a]b', '[]]') == ']'",
+            "string.match('x-y', '[a%-]') == '-'",
+            "string.match('say \"hi\"', '([\"\\'])(.-)%1') == '\"'",
+            "string.gsub('hello world', 'o', '0') == 'hell0 w0rld'",
+            "select(2, string.gsub('hello world', 'o', '0', 1)) == 1",
+            "string.gsub('hello', '', '-') == '-h-e-l-l-o-'",
+            "string.gsub('abc', '%w', '%0%0') == 'aabbcc'",
+            "string.gsub('a b', '(%w) (%w)', '%2 %1') == 'b a'",
+            "string.gsub('$x $y', '%$(%w+)', {x = 1}) == '1 $y'",
+            "string.gsub('abc', 'b', function(c) return c:upper() end) == 'aBc'",
+            "string.gsub('abc', '^a', 'x') == 'xbc'",
+            "('x=1'):find('=') == 2",
+        ] {
+            assert_eq!(holds(&format!("return ({check})")), Ok(true), "{check}");
+        }
+        assert_eq!(
+            holds(
+                "local t = {} for k, v in string.gmatch('a=1, b=2', '(%w+)=(%w+)') do t[k] = v end \
+                 return t.a == '1' and t.b == '2'"
+            ),
+            Ok(true)
+        );
+        assert!(holds("return string.find('a', '[a') ~= nil").is_err());
+        assert!(holds("return string.find('a', '%') ~= nil").is_err());
     }
 }

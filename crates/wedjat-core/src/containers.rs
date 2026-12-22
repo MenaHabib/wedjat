@@ -14,14 +14,29 @@ use crate::model::{ContainerOptions, DocumentOptions, VirtualSource};
 use std::path::{Path, PathBuf};
 use wedjat_match::encoding::decode;
 
-fn container_options(opts: &ContainerOptions) -> wedjat_container::Options {
+pub(crate) fn container_options(opts: &ContainerOptions) -> wedjat_container::Options {
     wedjat_container::Options {
         attachments: opts.attachments,
         prefix_attachment_names: opts.prefix_attachment_names,
         body_items: opts.body_items,
         strip_html: opts.strip_html,
         max_entry_bytes: opts.max_entry_bytes,
+        ..wedjat_container::Options::default()
     }
+}
+
+/// Whether containers of this kind are opened with these settings.
+pub fn opens(opts: &ContainerOptions, kind: wedjat_container::Kind) -> bool {
+    opts.max_depth > 0
+        && (if kind.is_mail() {
+            opts.mail
+        } else {
+            opts.archives
+        })
+        && !opts
+            .disabled
+            .iter()
+            .any(|d| d.eq_ignore_ascii_case(kind.id()))
 }
 
 /// An entry of a container, read back from disk.
@@ -37,28 +52,83 @@ pub fn read_virtual(
     source: &VirtualSource,
     opts: &ContainerOptions,
 ) -> Result<VirtualItem, String> {
-    let container = source.container.to_string_lossy();
-    if let Some(device) = container.strip_prefix("mtp:") {
-        // A file on a portable device: chain is [object id, file name].
-        let id = source.chain.first().ok_or("missing device item")?;
-        let name = source
-            .chain
-            .get(1)
-            .cloned()
-            .unwrap_or_else(|| "item".into());
-        let data = wedjat_mtp::read(device, id, opts.max_entry_bytes)?;
-        return Ok(VirtualItem {
-            file_name: safe_file_name(&name),
-            data,
-            message: false,
+    let mut result = Err("the entry was not read".to_string());
+    read_virtual_many(&[source], opts, &|| false, &mut |_, r| result = r);
+    result
+}
+
+/// Reads several entries of containers. Each container file is read only once, however many
+/// of its entries are wanted. `visit` receives each entry's position in `sources`; the order
+/// is that of the containers, not of `sources`. Stops early when `stop` returns true.
+pub fn read_virtual_many(
+    sources: &[&VirtualSource],
+    opts: &ContainerOptions,
+    stop: &dyn Fn() -> bool,
+    visit: &mut dyn FnMut(usize, Result<VirtualItem, String>),
+) {
+    let mut groups: Vec<(&Path, Vec<usize>)> = Vec::new();
+    let mut group_of = std::collections::HashMap::new();
+    for (i, s) in sources.iter().enumerate() {
+        let g = *group_of.entry(s.container.as_path()).or_insert_with(|| {
+            groups.push((s.container.as_path(), Vec::new()));
+            groups.len() - 1
         });
+        groups[g].1.push(i);
     }
-    let item = wedjat_container::find(&source.container, &source.chain, &container_options(opts))?;
+    let options = container_options(opts);
+    for (container, ids) in groups {
+        if stop() {
+            return;
+        }
+        if let Some(device) = container.to_string_lossy().strip_prefix("mtp:") {
+            for i in ids {
+                if stop() {
+                    return;
+                }
+                visit(i, read_device_item(device, &sources[i].chain, opts));
+            }
+            continue;
+        }
+        if let Err(e) = crate::policy::check(container) {
+            ids.iter().for_each(|&i| visit(i, Err(e.clone())));
+            continue;
+        }
+        let chains: Vec<&[String]> = ids.iter().map(|&i| sources[i].chain.as_slice()).collect();
+        let r = wedjat_container::find_many(container, &chains, &options, stop, &mut |n, item| {
+            visit(ids[n], item.and_then(virtual_item));
+        });
+        if let Err(e) = r {
+            ids.iter().for_each(|&i| visit(i, Err(e.clone())));
+        }
+    }
+}
+
+/// A file on a portable device: the chain is [object id, file name].
+fn read_device_item(
+    device: &str,
+    chain: &[String],
+    opts: &ContainerOptions,
+) -> Result<VirtualItem, String> {
+    let id = chain.first().ok_or("missing device item")?;
+    let name = chain.get(1).map_or("item", String::as_str);
+    let data = wedjat_mtp::read(device, id, opts.max_entry_bytes)?;
+    Ok(VirtualItem {
+        file_name: safe_file_name(name),
+        data,
+        message: false,
+    })
+}
+
+fn virtual_item(item: wedjat_container::Item) -> Result<VirtualItem, String> {
     if item.is_dir {
         return Err("this entry is a folder".into());
     }
+    // A copy must be the whole entry; the readable part of a damaged one isn't.
+    if let Some(p) = item.problem {
+        return Err(p);
+    }
     if !item.complete {
-        return Err("the entry is larger than the size limit for container entries".into());
+        return Err("the entry could not be read".into());
     }
     let mut file_name = item
         .inner
@@ -105,21 +175,47 @@ pub fn save_virtual(
 ) -> Result<PathBuf, String> {
     let item = read_virtual(source, containers)?;
     std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-    let target = unique_path(folder, &item.file_name);
-    std::fs::write(&target, &item.data).map_err(|e| format!("{}: {e}", target.display()))?;
-    Ok(target)
+    write_new(folder, &item.file_name, &item.data)
+}
+
+/// Writes a new file, never replacing one: a number is added while the name is taken.
+fn write_new(folder: &Path, name: &str, data: &[u8]) -> Result<PathBuf, String> {
+    loop {
+        let target = unique_path(folder, name);
+        match std::fs::File::create_new(&target) {
+            Ok(mut f) => {
+                return std::io::Write::write_all(&mut f, data)
+                    .map(|()| target.clone())
+                    .map_err(|e| {
+                        let _ = std::fs::remove_file(&target);
+                        format!("{}: {e}", target.display())
+                    });
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(format!("{}: {e}", target.display())),
+        }
+    }
 }
 
 /// Writes an entry of a container to a private temporary folder, for opening it with another
-/// program.
+/// program. The copy is read-only, so that changes are not lost by saving them to it.
 pub fn extract_virtual_temp(
     source: &VirtualSource,
     containers: &ContainerOptions,
 ) -> Result<PathBuf, String> {
-    let folder = std::env::temp_dir()
-        .join("wedjat-open")
-        .join(format!("{:016x}", stable_hash(source)));
-    save_virtual(source, containers, &folder)
+    let item = read_virtual(source, containers)?;
+    let folder = tempfile::Builder::new()
+        .prefix("item-")
+        .tempdir_in(crate::paths::private_temp_dir()?)
+        .map_err(|e| format!("cannot create a temporary folder: {e}"))?
+        .keep();
+    let target = write_new(&folder, &item.file_name, &item.data)?;
+    if let Ok(m) = std::fs::metadata(&target) {
+        let mut p = m.permissions();
+        p.set_readonly(true);
+        let _ = std::fs::set_permissions(&target, p);
+    }
+    Ok(target)
 }
 
 /// An entry of a container with its text, for indexing.
@@ -132,8 +228,12 @@ pub struct EntryText {
     pub size: u64,
     pub modified: Option<std::time::SystemTime>,
     pub is_dir: bool,
-    /// The entry's text (`None` for folders, binary data and entries over the size limit).
+    /// The entry's text (`None` for folders, binary data and entries that could not be read).
     pub text: Option<String>,
+    /// Whether the entry holds binary data (no text by nature, not by failure).
+    pub binary: bool,
+    /// Why the text is missing or incomplete, when something was wrong.
+    pub problem: Option<String>,
 }
 
 /// Visits every entry of a container file (and of containers nested in it, up to the
@@ -142,6 +242,7 @@ pub fn for_each_entry(
     container: &Path,
     containers: &ContainerOptions,
     documents: &DocumentOptions,
+    stop: &dyn Fn() -> bool,
     visit: &mut dyn FnMut(EntryText),
 ) -> Result<(), String> {
     use wedjat_container::Kind;
@@ -149,6 +250,13 @@ pub fn for_each_entry(
     let bytes = if kind == Kind::Pst {
         Vec::new()
     } else {
+        let len = std::fs::metadata(container).map_or(0, |m| m.len());
+        if len > containers.max_container_bytes {
+            return Err(format!(
+                "larger than the limit of {} MB, so its contents were not read",
+                containers.max_container_bytes / (1024 * 1024)
+            ));
+        }
         std::fs::read(container).map_err(|e| format!("{}: {e}", container.display()))?
     };
     let docs = Documents::new_for_display(documents);
@@ -162,9 +270,10 @@ pub fn for_each_entry(
         &[],
         container,
         1,
-        containers.max_depth.max(1),
+        containers,
         &opts,
         &docs,
+        stop,
         visit,
         &mut errors,
     );
@@ -183,13 +292,18 @@ fn expand_entries(
     chain: &[String],
     base: &Path,
     level: usize,
-    max_depth: usize,
+    settings: &ContainerOptions,
     opts: &wedjat_container::Options,
     docs: &Documents,
+    stop: &dyn Fn() -> bool,
     visit: &mut dyn FnMut(EntryText),
     errors: &mut Vec<String>,
 ) {
-    let r = wedjat_container::for_each(kind, bytes, disk, opts, &mut |item| {
+    let ctl = wedjat_container::Control {
+        stop,
+        ..wedjat_container::Control::default()
+    };
+    let r = wedjat_container::for_each(kind, bytes, disk, opts, ctl, &mut |item| {
         let mut path = base.to_path_buf();
         for seg in item.inner.split('/') {
             if !(seg.is_empty() || seg == "." || seg == "..") {
@@ -207,9 +321,9 @@ fn expand_entries(
         if !item.is_dir
             && !item.message
             && item.complete
-            && level < max_depth
+            && level < settings.max_depth
             && let Some(nested) = wedjat_container::Kind::for_name(&file_name)
-                .filter(|k| *k != wedjat_container::Kind::Pst)
+                .filter(|k| *k != wedjat_container::Kind::Pst && opens(settings, *k))
         {
             expand_entries(
                 nested,
@@ -219,21 +333,30 @@ fn expand_entries(
                 &item_chain,
                 &path,
                 level + 1,
-                max_depth,
+                settings,
                 opts,
                 docs,
+                stop,
                 visit,
                 errors,
             );
         }
+        let mut problem = item.problem;
+        let mut binary = false;
         let text = if item.is_dir || !item.complete {
             None
         } else if item.message {
             Some(decode(&item.data, false).text.into_owned())
         } else if let Some(reader) = docs.reader_for(Path::new(&file_name)) {
-            docs.read_bytes(reader, &item.data, Path::new(&file_name))
-                .ok()
+            match docs.read_bytes(reader, &item.data, Path::new(&file_name)) {
+                Ok(t) => Some(t),
+                Err(e) => {
+                    problem.get_or_insert(e);
+                    None
+                }
+            }
         } else if wedjat_match::encoding::is_binary(&item.data) {
+            binary = true;
             None
         } else {
             Some(decode(&item.data, false).text.into_owned())
@@ -249,6 +372,8 @@ fn expand_entries(
             modified: item.modified,
             is_dir: item.is_dir,
             text,
+            binary,
+            problem,
         });
         true
     });
@@ -257,23 +382,10 @@ fn expand_entries(
     }
 }
 
-fn stable_hash(source: &VirtualSource) -> u64 {
-    // FNV-1a over the container path and chain: the same entry always gets the same folder.
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    let mut feed = |s: &str| {
-        for b in s.bytes().chain(std::iter::once(0)) {
-            h ^= u64::from(b);
-            h = h.wrapping_mul(0x0100_0000_01b3);
-        }
-    };
-    feed(&source.container.to_string_lossy());
-    source.chain.iter().for_each(|c| feed(c));
-    h
-}
-
 fn unique_path(folder: &Path, name: &str) -> PathBuf {
+    let taken = |p: &Path| std::fs::symlink_metadata(p).is_ok();
     let first = folder.join(name);
-    if !first.exists() {
+    if !taken(&first) {
         return first;
     }
     let p = Path::new(name);
@@ -286,12 +398,13 @@ fn unique_path(folder: &Path, name: &str) -> PathBuf {
         .unwrap_or_default();
     (2..)
         .map(|n| folder.join(format!("{stem} ({n}){ext}")))
-        .find(|c| !c.exists())
+        .find(|c| !taken(c))
         .unwrap_or(first)
 }
 
 /// A name that is safe to create on every supported system.
-fn safe_file_name(name: &str) -> String {
+pub fn safe_file_name(name: &str) -> String {
+    const MAX_BYTES: usize = 200;
     let cleaned: String = name
         .chars()
         .map(|c| match c {
@@ -300,10 +413,35 @@ fn safe_file_name(name: &str) -> String {
             c => c,
         })
         .collect();
-    let trimmed = cleaned.trim().trim_end_matches('.').trim();
-    let mut out: String = trimmed.chars().take(200).collect();
-    if out.is_empty() || out == "." || out == ".." {
-        out = "item".into();
+    let mut out = cleaned.trim().trim_end_matches(['.', ' ']).to_string();
+    if out.len() > MAX_BYTES {
+        // Shorten the name, not its extension.
+        let ext = Path::new(&out)
+            .extension()
+            .map(|e| format!(".{}", e.to_string_lossy()))
+            .filter(|e| e.len() <= 20)
+            .unwrap_or_default();
+        let mut end = MAX_BYTES - ext.len();
+        while !out.is_char_boundary(end) {
+            end -= 1;
+        }
+        out = format!("{}{ext}", out[..end].trim_end());
+    }
+    if out.is_empty() {
+        return "item".into();
+    }
+    // Windows gives these names a special meaning, whatever their extension.
+    let stem = out.split('.').next().unwrap_or("").trim().to_uppercase();
+    let numbered = |p: &str| {
+        stem.strip_prefix(p).is_some_and(|n| {
+            n.chars().count() == 1 && n.chars().all(|c| "123456789¹²³".contains(c))
+        })
+    };
+    if ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str())
+        || numbered("COM")
+        || numbered("LPT")
+    {
+        out.insert(0, '_');
     }
     out
 }
@@ -316,6 +454,11 @@ mod tests {
     fn safe_names_and_numbering() {
         assert_eq!(safe_file_name("a/b:c?.txt"), "a_b_c_.txt");
         assert_eq!(safe_file_name(".."), "item");
+        assert_eq!(safe_file_name("con.txt"), "_con.txt");
+        assert_eq!(safe_file_name("COM1"), "_COM1");
+        assert_eq!(safe_file_name("common.txt"), "common.txt");
+        let long = safe_file_name(&format!("{}.pdf", "é".repeat(300)));
+        assert!(long.len() <= 200 && long.ends_with(".pdf"));
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("x.txt"), "1").unwrap();
         assert_eq!(

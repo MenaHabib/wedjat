@@ -26,6 +26,7 @@ dirs.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 crossbeam-channel.workspace = true
+encoding_rs.workspace = true
 jiff.workspace = true
 
 [target.'cfg(windows)'.dependencies]

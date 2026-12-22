@@ -9,16 +9,18 @@
 //! Indexes in the desktop app: background updates (on demand, on a schedule, and when files
 //! change), the Indexes window, and the as-you-type index search window.
 
+use crate::background::Latest;
 use crate::format;
 use crate::platform;
 use egui::{RichText, Ui};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
+use wedjat_index::watch::{Change, Watcher};
 use wedjat_index::{
     Group, IndexDef, IndexEntry, IndexStatus, PathMap, QuickHit, Registry, UpdateMode,
     UpdateProgress, UpdateSummary, WedjatIndex,
@@ -32,11 +34,13 @@ pub struct IndexInfo {
     pub status: IndexStatus,
     pub def: Option<IndexDef>,
     pub error: Option<String>,
+    /// The settings were changed since the last update.
+    pub outdated: bool,
 }
 
 enum JobKind {
     Full,
-    Changes(usize),
+    Changes,
 }
 
 struct Job {
@@ -47,71 +51,180 @@ struct Job {
 }
 
 struct Watching {
-    _watcher: wedjat_index::watch::Watcher,
-    changes: Receiver<Vec<PathBuf>>,
+    _watcher: Watcher,
+    changes: Receiver<Change>,
     pending: Vec<PathBuf>,
+    /// Changes could not be told apart (or applied): everything has to be looked at.
+    everything: bool,
+    /// After a failed update: not before this time.
+    retry: Option<Instant>,
 }
+
+/// Answers of background work.
+enum Answer {
+    Info(String, Box<IndexInfo>),
+    /// With the number of the attempt.
+    Watching(String, u64, Result<(Watcher, Receiver<Change>), String>),
+    WatchProblem(String, String),
+}
+
+/// How long to wait after an update from watching failed (another program may be updating).
+const RETRY: Duration = Duration::from_secs(60);
 
 /// Runs index updates in the background and keeps the list of indexes.
 pub struct IndexService {
     pub registry: Registry,
+    /// The list as it was read or saved last; what differs was changed here.
+    base: Registry,
     reg_path: PathBuf,
+    /// When the list's file was last changed, as far as known.
+    reg_time: Option<SystemTime>,
+    reg_checked: Instant,
     pub info: HashMap<String, IndexInfo>,
     jobs: HashMap<String, Job>,
     watchers: HashMap<String, Watching>,
+    /// Being set up, or failed: not tried again until the index is changed. With the number of
+    /// the attempt.
+    not_watching: HashMap<String, u64>,
+    attempts: u64,
     last_run: HashMap<String, Instant>,
     /// Short reports of finished updates, newest last.
     pub log: Vec<String>,
+    answers: (Sender<Answer>, Receiver<Answer>),
+    /// One more owner for each piece of background work.
+    asked: Arc<()>,
+}
+
+fn modified(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
 impl IndexService {
     pub fn load() -> Self {
         let reg_path = Registry::default_path();
+        let reg_time = modified(&reg_path);
         let (registry, log) = match Registry::load(&reg_path) {
             Ok(r) => (r, Vec::new()),
             Err(e) => (Registry::default(), vec![format!("⚠ {e}")]),
         };
         let mut s = IndexService {
+            base: registry.clone(),
             registry,
             reg_path,
+            reg_time,
+            reg_checked: Instant::now(),
             info: HashMap::new(),
             jobs: HashMap::new(),
             watchers: HashMap::new(),
+            not_watching: HashMap::new(),
+            attempts: 0,
             last_run: HashMap::new(),
             log,
+            answers: channel(),
+            asked: Arc::new(()),
         };
         s.refresh_all();
         s
     }
 
-    pub fn save(&mut self) {
-        if let Err(e) = self.registry.save(&self.reg_path) {
-            self.log.push(format!("⚠ {e}"));
+    fn say(&mut self, line: String) {
+        self.log.push(line);
+        if self.log.len() > 50 {
+            self.log.remove(0);
         }
     }
 
+    /// Saves the changes made to the list here. Changes made elsewhere meanwhile are kept, and
+    /// a list that could not be read is left alone.
+    pub fn save(&mut self) {
+        let saved = Registry::update(&self.reg_path, |r| {
+            r.apply_changes(&self.base, &self.registry);
+            Ok(())
+        });
+        match saved {
+            Ok(((), now)) => {
+                self.base = now.clone();
+                self.registry = now;
+                self.reg_time = modified(&self.reg_path);
+                // Indexes added elsewhere meanwhile.
+                let new: Vec<String> = self
+                    .registry
+                    .indexes
+                    .iter()
+                    .map(|i| i.name.clone())
+                    .filter(|n| !self.info.contains_key(n))
+                    .collect();
+                for name in new {
+                    self.refresh(&name);
+                }
+            }
+            Err(e) => {
+                self.registry = self.base.clone();
+                self.say(format!("⚠ the list of indexes was not saved: {e}"));
+            }
+        }
+    }
+
+    /// Reads the list again when another program changed it.
+    fn follow_list(&mut self) {
+        if self.reg_checked.elapsed() < Duration::from_secs(2) {
+            return;
+        }
+        self.reg_checked = Instant::now();
+        let time = modified(&self.reg_path);
+        if time == self.reg_time {
+            return;
+        }
+        self.reg_time = time;
+        match Registry::load(&self.reg_path) {
+            Ok(r) if r != self.registry => {
+                self.base = r.clone();
+                self.registry = r;
+                self.refresh_all();
+            }
+            Ok(_) => {}
+            Err(e) => self.say(format!("⚠ {e}")),
+        }
+    }
+
+    /// Runs `work` in the background; its answer is taken by [`IndexService::poll`].
+    fn ask(&mut self, work: impl FnOnce(&Sender<Answer>) -> Answer + Send + 'static) {
+        let tx = self.answers.0.clone();
+        let asked = self.asked.clone();
+        std::thread::spawn(move || {
+            let _asked = asked;
+            let answer = work(&tx);
+            let _ = tx.send(answer);
+        });
+    }
+
+    /// Reads an index's state again.
     pub fn refresh(&mut self, name: &str) {
         let Some(e) = self.registry.find(name).cloned() else {
             self.info.remove(name);
             return;
         };
-        let info = match WedjatIndex::open(&e.dir) {
-            Ok(ix) => IndexInfo {
-                items: ix.item_count(),
-                size: ix.size_on_disk(),
-                status: ix.status(),
-                def: Some(ix.def.clone()),
-                error: None,
-            },
-            Err(err) => IndexInfo {
-                items: 0,
-                size: 0,
-                status: IndexStatus::default(),
-                def: None,
-                error: Some(err),
-            },
-        };
-        self.info.insert(e.name.clone(), info);
+        self.ask(move |_| {
+            let info = match WedjatIndex::open(&e.dir) {
+                Ok(ix) => IndexInfo {
+                    items: ix.item_count(),
+                    size: ix.size_on_disk(),
+                    status: ix.status(),
+                    outdated: ix.needs_rebuild(),
+                    def: Some(ix.def.clone()),
+                    error: ix.problem().map(str::to_string),
+                },
+                Err(err) => IndexInfo {
+                    items: 0,
+                    size: 0,
+                    status: IndexStatus::default(),
+                    outdated: false,
+                    def: None,
+                    error: Some(err),
+                },
+            };
+            Answer::Info(e.name, Box::new(info))
+        });
     }
 
     pub fn refresh_all(&mut self) {
@@ -121,9 +234,54 @@ impl IndexService {
             .iter()
             .map(|i| i.name.clone())
             .collect();
-        self.info.clear();
+        self.info.retain(|n, _| names.contains(n));
         for n in names {
             self.refresh(&n);
+        }
+    }
+
+    /// Starts watching again with the present settings of an index.
+    fn settings_changed(&mut self, name: &str) {
+        self.watchers.remove(name);
+        self.not_watching.remove(name);
+    }
+
+    fn take_answers(&mut self) {
+        while let Ok(answer) = self.answers.1.try_recv() {
+            match answer {
+                Answer::Info(name, info) => {
+                    if self.registry.find(&name).is_some() {
+                        self.info.insert(name, *info);
+                    }
+                }
+                Answer::Watching(name, attempt, Ok((watcher, changes))) => {
+                    // Otherwise the settings were changed meanwhile.
+                    if self.not_watching.get(&name) == Some(&attempt) {
+                        self.not_watching.remove(&name);
+                        self.watchers.insert(
+                            name,
+                            Watching {
+                                _watcher: watcher,
+                                changes,
+                                pending: Vec::new(),
+                                // Whatever changed before watching began.
+                                everything: true,
+                                retry: None,
+                            },
+                        );
+                    }
+                }
+                Answer::Watching(name, _, Err(e)) => {
+                    self.say(format!("⚠ {name}: cannot watch for changes: {e}"));
+                }
+                Answer::WatchProblem(name, e) => {
+                    // Changes may have been missed.
+                    if let Some(w) = self.watchers.get_mut(&name) {
+                        w.everything = true;
+                    }
+                    self.say(format!("⚠ {name}: watching for changes: {e}"));
+                }
+            }
         }
     }
 
@@ -156,8 +314,7 @@ impl IndexService {
             return;
         };
         if e.reference {
-            self.log
-                .push(format!("'{name}' is updated by the computer that keeps it"));
+            self.say(format!("'{name}' is updated by the computer that keeps it"));
             return;
         }
         let progress = Arc::new(Mutex::new(UpdateProgress::default()));
@@ -191,7 +348,6 @@ impl IndexService {
         let Some(e) = self.registry.find(name).cloned() else {
             return;
         };
-        let count = paths.len();
         let handle = std::thread::spawn(move || {
             let mut ix = WedjatIndex::open(&e.dir)?;
             ix.update_paths(&paths)
@@ -202,7 +358,7 @@ impl IndexService {
                 handle,
                 progress: Arc::new(Mutex::new(UpdateProgress::default())),
                 cancel: Arc::new(AtomicBool::new(false)),
-                kind: JobKind::Changes(count),
+                kind: JobKind::Changes,
             },
         );
     }
@@ -210,6 +366,8 @@ impl IndexService {
     /// Called every frame: collects finished updates, runs scheduled ones and applies changes
     /// seen by the watchers. Returns true while something is running.
     pub fn poll(&mut self) -> bool {
+        self.follow_list();
+        self.take_answers();
         let finished: Vec<String> = self
             .jobs
             .iter()
@@ -222,6 +380,14 @@ impl IndexService {
                     .handle
                     .join()
                     .unwrap_or_else(|_| Err("the update stopped unexpectedly".into()));
+                if let Some(w) = self.watchers.get_mut(&name) {
+                    if result.is_err() {
+                        w.everything = true;
+                        w.retry = Some(Instant::now() + RETRY);
+                    } else {
+                        w.retry = None;
+                    }
+                }
                 let line = match (result, job.kind) {
                     (Ok(s), JobKind::Full) => format!(
                         "{name}: {} added, {} updated, {} removed{}{} in {:.1} s",
@@ -236,18 +402,15 @@ impl IndexService {
                         },
                         s.elapsed.as_secs_f64()
                     ),
-                    (Ok(s), JobKind::Changes(n)) => {
-                        format!(
-                            "{name}: {n} change(s) applied ({} updated, {} removed)",
-                            s.updated, s.removed
-                        )
-                    }
+                    // Files that only looked changed.
+                    (Ok(s), JobKind::Changes) if s.added + s.updated + s.removed == 0 => continue,
+                    (Ok(s), JobKind::Changes) => format!(
+                        "{name}: {} added, {} updated, {} removed",
+                        s.added, s.updated, s.removed
+                    ),
                     (Err(e), _) => format!("⚠ {name}: {e}"),
                 };
-                self.log.push(line);
-                if self.log.len() > 50 {
-                    self.log.remove(0);
-                }
+                self.say(line);
                 self.refresh(&name);
             }
         }
@@ -276,7 +439,10 @@ impl IndexService {
                     self.start_update(name, UpdateMode::Incremental);
                 }
             }
-            if def.watch && !self.watchers.contains_key(name) {
+            if def.watch
+                && !self.watchers.contains_key(name)
+                && !self.not_watching.contains_key(name)
+            {
                 self.start_watching(name);
             }
             if !def.watch {
@@ -288,10 +454,20 @@ impl IndexService {
             let Some(w) = self.watchers.get_mut(&name) else {
                 continue;
             };
-            while let Ok(paths) = w.changes.try_recv() {
-                w.pending.extend(paths);
+            while let Ok(change) = w.changes.try_recv() {
+                match change {
+                    Change::Paths(paths) => w.pending.extend(paths),
+                    Change::Everything => w.everything = true,
+                }
             }
-            if !w.pending.is_empty() && !self.jobs.contains_key(&name) {
+            if self.jobs.contains_key(&name) || w.retry.is_some_and(|t| Instant::now() < t) {
+                continue;
+            }
+            if w.everything {
+                w.everything = false;
+                w.pending.clear();
+                self.start_update(&name, UpdateMode::Incremental);
+            } else if !w.pending.is_empty() {
                 let mut paths = std::mem::take(&mut w.pending);
                 paths.sort();
                 paths.dedup();
@@ -301,47 +477,35 @@ impl IndexService {
         // Forget watchers of indexes that were removed.
         let known: Vec<String> = own.iter().map(|(n, _)| n.clone()).collect();
         self.watchers.retain(|n, _| known.contains(n));
-        self.any_running()
+        self.not_watching.retain(|n, _| known.contains(n));
+        self.any_running() || Arc::strong_count(&self.asked) > 1
     }
 
     fn start_watching(&mut self, name: &str) {
         let Some(e) = self.registry.find(name).cloned() else {
             return;
         };
-        let result = WedjatIndex::open(&e.dir).and_then(|ix| {
-            let roots = wedjat_index::watch::roots_of(&ix)?;
+        // Setting this up takes a while for many folders.
+        self.attempts += 1;
+        let attempt = self.attempts;
+        self.not_watching.insert(name.to_string(), attempt);
+        self.ask(move |answers| {
             let (tx, rx) = channel();
-            let w = wedjat_index::watch::watch(
-                &roots,
-                move |p| {
-                    let _ = tx.send(p);
-                },
-                |_| {},
-            )?;
-            Ok((w, rx))
-        });
-        match result {
-            Ok((w, rx)) => {
-                self.watchers.insert(
-                    name.to_string(),
-                    Watching {
-                        _watcher: w,
-                        changes: rx,
-                        pending: Vec::new(),
+            let (problems, about) = (answers.clone(), e.name.clone());
+            let watcher = WedjatIndex::open(&e.dir).and_then(|ix| {
+                wedjat_index::watch::watch(
+                    &wedjat_index::watch::roots_of(&ix)?,
+                    vec![e.dir.clone()],
+                    move |change| {
+                        let _ = tx.send(change);
                     },
-                );
-            }
-            Err(err) => {
-                self.log
-                    .push(format!("⚠ {name}: cannot watch for changes: {err}"));
-                // Do not retry every frame: turn watching off for this session.
-                if let Some(info) = self.info.get_mut(name)
-                    && let Some(d) = info.def.as_mut()
-                {
-                    d.watch = false;
-                }
-            }
-        }
+                    move |err| {
+                        let _ = problems.send(Answer::WatchProblem(about.clone(), err));
+                    },
+                )
+            });
+            Answer::Watching(e.name, attempt, watcher.map(|w| (w, rx)))
+        });
     }
 
     /// Names of indexes and groups, for choosing one in a search.
@@ -352,26 +516,6 @@ impl IndexService {
             .map(|i| i.name.clone())
             .chain(self.registry.groups.iter().map(|g| g.name.clone()))
             .collect()
-    }
-
-    /// Candidate files for a search, from an index or group.
-    /// Candidate files for a search, from an index or group, and the document settings to
-    /// check them with when they differ from the search's (an index that recognises text).
-    pub fn candidates(
-        &self,
-        name: &str,
-        criteria: &wedjat_core::SearchCriteria,
-        options: &wedjat_core::SearchOptions,
-    ) -> Result<(Vec<PathBuf>, Option<wedjat_core::DocumentOptions>), String> {
-        let entries = self.registry.resolve(name)?;
-        let (paths, problems) = wedjat_index::query::candidates_from(&entries, criteria, options);
-        if !problems.is_empty() {
-            return Err(problems.join("; "));
-        }
-        let mut adjusted = options.clone();
-        wedjat_index::query::options_for(&entries, &mut adjusted);
-        let documents = (adjusted.documents != options.documents).then_some(adjusted.documents);
-        Ok((paths, documents))
     }
 }
 
@@ -534,6 +678,15 @@ fn manager_body(ui: &mut Ui, m: &mut ManagerUi, svc: &mut IndexService) {
                                 if !d.content {
                                     tags.push("names only".into());
                                 }
+                            }
+                            if info
+                                .as_ref()
+                                .is_some_and(|i| i.outdated || i.status.incomplete)
+                            {
+                                tags.push("needs an update".into());
+                            }
+                            if info.as_ref().is_some_and(|i| i.status.ocr_missing) {
+                                tags.push("without OCR: Tesseract not found".into());
                             }
                             if info.as_ref().is_some_and(|i| i.status.errors > 0) {
                                 tags.push(format!(
@@ -771,6 +924,11 @@ fn editor_window(ctx: &egui::Context, m: &mut ManagerUi, svc: &mut IndexService)
     if save {
         ed.def.name = ed.name.trim().to_string();
         ed.def.max_file_bytes = ed.max_mb * 1024 * 1024;
+        // The index must mean the same folders wherever it is updated from.
+        ed.def.locations = wedjat_expr::locations::make_absolute(
+            &ed.def.locations,
+            &std::env::current_dir().unwrap_or_default(),
+        );
         let result = match &ed.original {
             Some(name) => svc
                 .registry
@@ -803,6 +961,7 @@ fn editor_window(ctx: &egui::Context, m: &mut ManagerUi, svc: &mut IndexService)
         match result {
             Ok(name) => {
                 svc.save();
+                svc.settings_changed(&name);
                 svc.refresh(&name);
                 svc.start_update(&name, UpdateMode::Incremental);
                 m.error = None;
@@ -966,10 +1125,36 @@ pub struct QuickUi {
     pub open: bool,
     pub index: String,
     text: String,
-    searched: String,
-    searched_index: String,
-    hits: Vec<(String, QuickHit)>,
+    found: Latest<(String, String), QuickResult>,
     error: Option<String>,
+}
+
+/// The hits, best first, with their paths on this computer, and what went wrong.
+type QuickResult = (Vec<(PathBuf, QuickHit)>, Option<String>);
+
+/// Most results per index.
+const QUICK_LIMIT: usize = 200;
+
+fn quick_search(entries: Vec<IndexEntry>, text: &str) -> QuickResult {
+    let mut hits = Vec::new();
+    let mut error = None;
+    for e in entries {
+        match WedjatIndex::open(&e.dir).and_then(|ix| ix.quick_search(text, QUICK_LIMIT)) {
+            Ok(found) => hits.extend(
+                found
+                    .into_iter()
+                    .map(|h| (PathMap::apply(&e.path_map, &h.path), h)),
+            ),
+            Err(err) => error = Some(err),
+        }
+    }
+    hits.sort_by(|a, b| b.1.score.total_cmp(&a.1.score));
+    (hits, error)
+}
+
+/// The file to open for a found item: the archive or mail file, for an entry of one.
+fn on_disk(path: &Path) -> &Path {
+    path.ancestors().find(|p| p.exists()).unwrap_or(path)
 }
 
 /// What the user asked for in the index search window.
@@ -987,6 +1172,7 @@ pub fn quick_window(
         return None;
     }
     let mut action = None;
+    let mut outcome = None;
     let mut open = true;
     egui::Window::new("Index search")
         .default_width(620.0)
@@ -1014,43 +1200,39 @@ pub fn quick_window(
                         .hint_text("Type to search names and contents")
                         .desired_width(f32::INFINITY),
                 );
-                if q.searched.is_empty() && q.text.is_empty() {
+                if q.found.value().is_none() && q.text.is_empty() && !resp.has_focus() {
                     resp.request_focus();
                 }
             });
-            if q.text != q.searched || q.index != q.searched_index {
-                q.searched = q.text.clone();
-                q.searched_index = q.index.clone();
-                q.hits.clear();
-                q.error = None;
-                match svc.registry.resolve(&q.index) {
-                    Ok(entries) => {
-                        for e in entries {
-                            match WedjatIndex::open(&e.dir)
-                                .and_then(|ix| ix.quick_search(&q.text, 200))
-                            {
-                                Ok(hits) => q.hits.extend(hits.into_iter().map(|h| {
-                                    let shown =
-                                        PathMap::apply(&e.path_map, &h.path).display().to_string();
-                                    (shown, h)
-                                })),
-                                Err(err) => q.error = Some(err),
-                            }
-                        }
-                        q.hits.sort_by(|a, b| b.1.score.total_cmp(&a.1.score));
-                    }
-                    Err(err) => q.error = Some(err),
+            match svc.registry.resolve(&q.index) {
+                Ok(entries) => {
+                    let question = (q.index.clone(), q.text.clone());
+                    q.found
+                        .ask(ctx, &question, |(_, text)| quick_search(entries, &text));
                 }
+                Err(err) => q.error = Some(err),
             }
-            if let Some(e) = &q.error {
+            let none = Vec::new();
+            let (hits, problem) = match q.found.value() {
+                Some((hits, problem)) => (hits, problem.as_ref()),
+                None => (&none, None),
+            };
+            if let Some(e) = q.error.as_ref().or(problem) {
                 ui.colored_label(ui.visuals().error_fg_color, e);
             }
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(format!("{} result(s), best first", q.hits.len()))
-                        .small()
-                        .weak(),
+                    RichText::new(if hits.len() >= QUICK_LIMIT {
+                        format!("the first {} results or more, best first", hits.len())
+                    } else {
+                        format!("{} result(s), best first", hits.len())
+                    })
+                    .small()
+                    .weak(),
                 );
+                if q.found.busy() {
+                    ui.spinner();
+                }
                 if !q.text.trim().is_empty()
                     && ui
                         .small_button("Full search in a new tab")
@@ -1067,8 +1249,7 @@ pub fn quick_window(
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    for (shown, h) in &q.hits {
-                        let path = PathBuf::from(shown);
+                    for (path, h) in hits {
                         let name = path
                             .file_name()
                             .map(|n| n.to_string_lossy().into_owned())
@@ -1132,15 +1313,15 @@ pub fn quick_window(
                             ui.label(job);
                         }
                         if resp.double_clicked() {
-                            let _ = platform::open(&path);
+                            outcome = Some(platform::open(on_disk(path)));
                         }
                         resp.context_menu(|ui| {
                             if ui.button("Open").clicked() {
-                                let _ = platform::open(&path);
+                                outcome = Some(platform::open(on_disk(path)));
                                 ui.close();
                             }
                             if ui.button("Show in folder").clicked() {
-                                let _ = platform::reveal(&path);
+                                outcome = Some(platform::reveal(on_disk(path)));
                                 ui.close();
                             }
                         });
@@ -1148,6 +1329,9 @@ pub fn quick_window(
                     }
                 });
         });
+    if let Some(r) = outcome {
+        q.error = r.err();
+    }
     q.open = open;
     action
 }

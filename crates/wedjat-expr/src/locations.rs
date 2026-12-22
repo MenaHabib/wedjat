@@ -20,6 +20,7 @@
 //! written `%VAR%` or `${VAR}`. Entries may be double-quoted to protect a `;`.
 
 use crate::split::{split_outside_quotes, unquote};
+use std::path::Path;
 
 /// One parsed location entry, before folder names, variables and lists are expanded.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,6 +38,39 @@ pub fn parse(input: &str) -> Vec<LocationEntry> {
         .iter()
         .map(|raw| parse_entry(raw))
         .collect()
+}
+
+/// Quotes a path for use in a location string, if it needs it.
+pub fn quote(path: &str) -> String {
+    if path.contains(';') {
+        format!("\"{path}\"")
+    } else {
+        path.to_string()
+    }
+}
+
+/// Rewrites relative paths, exclusions and list files as absolute ones, so that the locations
+/// mean the same from any folder. Standard folders, variables and devices are kept.
+pub fn make_absolute(locations: &str, base: &Path) -> String {
+    let fix = |path: &str| {
+        let p = Path::new(path);
+        let special = path.starts_with(['<', '%', '$']) || path.contains(':') && !p.is_absolute();
+        if special || p.is_absolute() {
+            quote(path)
+        } else {
+            quote(&base.join(p).display().to_string())
+        }
+    };
+    split_outside_quotes(locations, ';')
+        .into_iter()
+        .map(|raw| match parse_entry(&raw) {
+            LocationEntry::Path(p) => fix(&p),
+            LocationEntry::Exclude(p) => format!("!{}", fix(&p)),
+            LocationEntry::ListFile(p) => format!("@{}", fix(&p)),
+            LocationEntry::OnlyUnder(_) | LocationEntry::Skip(_) => raw,
+        })
+        .collect::<Vec<_>>()
+        .join(";")
 }
 
 /// Parses the lines of a location list file. Each line may itself be a `;`-separated list.
@@ -165,5 +199,20 @@ mod tests {
         assert_eq!(expand("%PATH%", &folders).unwrap(), path);
         assert_eq!(expand("${PATH}", &folders).unwrap(), path);
         assert!(expand("%WEDJAT_SURELY_UNSET_VAR%", &folders).is_err());
+    }
+
+    #[test]
+    fn absolute_locations() {
+        let base = std::env::temp_dir().join("base");
+        let at = |p: &str| base.join(p).display().to_string();
+        assert_eq!(
+            make_absolute("docs;\"a;b\";!old;skip:tmp;<Documents>", &base),
+            format!(
+                "{};\"{}\";!{};skip:tmp;<Documents>",
+                at("docs"),
+                at("a;b"),
+                at("old")
+            )
+        );
     }
 }

@@ -26,6 +26,10 @@ impl PathMap {
         for m in maps {
             if !m.from.is_empty()
                 && let Some(rest) = s.strip_prefix(&m.from)
+                // `/data` stands for `/data/x`, not for `/database`.
+                && (rest.is_empty()
+                    || rest.starts_with(['/', '\\'])
+                    || m.from.ends_with(['/', '\\']))
             {
                 let rest = rest.trim_start_matches(['/', '\\']);
                 let mut out = PathBuf::from(&m.to);
@@ -71,8 +75,9 @@ impl Registry {
 
     /// The default folder for a new index called `name`.
     pub fn default_index_dir(name: &str) -> PathBuf {
-        let safe: String = name
+        let mut safe: String = name
             .chars()
+            .take(80)
             .map(|c| {
                 if c.is_alphanumeric() || c == '-' || c == '_' {
                     c
@@ -81,7 +86,16 @@ impl Registry {
                 }
             })
             .collect();
-        wedjat_core::paths::data_dir().join("indexes").join(safe)
+        if safe != name {
+            // Different names must not lead to the same folder.
+            let hash = name.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+                (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+            });
+            safe.push_str(&format!("-{:08x}", hash as u32));
+        }
+        wedjat_core::paths::data_dir()
+            .join("indexes")
+            .join(wedjat_core::safe_file_name(&safe))
     }
 
     pub fn load(path: &Path) -> Result<Registry, String> {
@@ -97,7 +111,57 @@ impl Registry {
             std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
         let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))
+        wedjat_core::paths::write_atomic(path, text.as_bytes())
+    }
+
+    /// Changes the list on disk, with other programs kept from changing it at the same time.
+    /// Nothing is written when `change` fails.
+    pub fn update<T>(
+        path: &Path,
+        change: impl FnOnce(&mut Registry) -> Result<T, String>,
+    ) -> Result<(T, Registry), String> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        let lock_path = path.with_extension("lock");
+        let lock = std::fs::File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&lock_path)
+            .map_err(|e| format!("{}: {e}", lock_path.display()))?;
+        // Held for a moment only; released when the file is closed. Drives without locks
+        // still work.
+        let _ = lock.lock();
+        let mut r = Registry::load(path)?;
+        let value = change(&mut r)?;
+        r.save(path)?;
+        Ok((value, r))
+    }
+
+    /// Applies the changes made between `base` and `mine` to this list, which may have been
+    /// changed elsewhere in the meantime.
+    pub fn apply_changes(&mut self, base: &Registry, mine: &Registry) {
+        fn merge<T: Clone + PartialEq>(
+            now: &mut Vec<T>,
+            base: &[T],
+            mine: &[T],
+            name: fn(&T) -> &str,
+        ) {
+            let find = |v: &[T], n: &str| v.iter().position(|x| name(x).eq_ignore_ascii_case(n));
+            now.retain(|x| find(base, name(x)).is_none() || find(mine, name(x)).is_some());
+            for m in mine {
+                if base.contains(m) {
+                    continue;
+                }
+                match find(now, name(m)) {
+                    Some(i) => now[i] = m.clone(),
+                    None => now.push(m.clone()),
+                }
+            }
+        }
+        merge(&mut self.indexes, &base.indexes, &mine.indexes, |i| &i.name);
+        merge(&mut self.groups, &base.groups, &mine.groups, |g| &g.name);
     }
 
     pub fn find(&self, name: &str) -> Option<&IndexEntry> {
@@ -196,6 +260,30 @@ mod tests {
         assert_eq!(
             PathMap::apply(&maps, Path::new(r"\\srv\share\a\b.txt")),
             PathBuf::from("/mnt/share/a/b.txt")
+        );
+        assert_eq!(
+            PathMap::apply(&maps, Path::new(r"\\srv\shared\b.txt")),
+            PathBuf::from(r"\\srv\shared\b.txt")
+        );
+    }
+
+    #[test]
+    fn changes_from_two_programs_are_merged() {
+        let entry = |n: &str| IndexEntry {
+            name: n.into(),
+            ..IndexEntry::default()
+        };
+        let list = |names: &[&str]| Registry {
+            indexes: names.iter().map(|n| entry(n)).collect(),
+            groups: Vec::new(),
+        };
+        let base = list(&["a", "b"]);
+        let mut disk = list(&["a", "b", "theirs"]);
+        disk.apply_changes(&base, &list(&["a", "mine"]));
+        assert_eq!(disk, list(&["a", "theirs", "mine"]));
+        assert_ne!(
+            Registry::default_index_dir("a b"),
+            Registry::default_index_dir("a_b")
         );
     }
 }

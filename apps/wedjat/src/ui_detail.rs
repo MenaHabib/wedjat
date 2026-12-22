@@ -322,6 +322,13 @@ fn context_line(ui: &mut Ui, number: u64, text: &str) {
 fn viewer(tab: &mut SearchTab, ui: &mut Ui, look: Look) -> Option<DetailAction> {
     let focused = tab.view.iter().copied().find(|i| tab.selection.contains(i));
     tab.sync_viewer();
+    if tab.is_loading() {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(RichText::new("Reading the file…").weak());
+        });
+        return None;
+    }
     let Some(v) = &mut tab.viewer else {
         ui.label(RichText::new("Select a file to view it here.").weak());
         return None;

@@ -16,13 +16,13 @@ use std::path::Path;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     let (Some(format), Some(path)) = (args.first(), args.get(1)) else {
         eprintln!("usage: wedjat-reader FORMAT PATH");
         return ExitCode::from(2);
     };
-    let Some(format) = wedjat_extract::Format::from_id(format) else {
-        eprintln!("unknown format '{format}'");
+    let Some(format) = format.to_str().and_then(wedjat_extract::Format::from_id) else {
+        eprintln!("unknown format '{}'", format.display());
         return ExitCode::from(2);
     };
     let path = Path::new(path);

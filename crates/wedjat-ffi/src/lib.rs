@@ -11,17 +11,27 @@
 //!
 //! Strings returned by these functions belong to the caller and must be released with
 //! `wedjat_string_free`. Handles must be released with `wedjat_search_free`.
+//!
+//! A search handle may be used from several threads at once, except that nothing may use it
+//! during or after `wedjat_search_free`.
 #![allow(unsafe_code)]
 
 use serde_json::{Value, json};
 use std::ffi::{CStr, CString, c_char};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use wedjat_core::{FileHit, Message, MessageLevel, Search, SearchEvent, Stats};
 
 /// A running search.
 pub struct WedjatSearch {
     search: Search,
-    done: bool,
+    done: AtomicBool,
+}
+
+/// Runs `f`, turning a crash into an error: a panic must not reach the calling program.
+fn guarded<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|_| Err("internal error in Wedjat".into()))
 }
 
 fn to_c(s: String) -> *mut c_char {
@@ -116,20 +126,12 @@ pub fn start(args_json: &str) -> Result<Search, String> {
     match wedjat_cli::args::parse(&args)? {
         wedjat_cli::args::Action::Search(cli) => {
             let cli = *cli;
-            let mut options = cli.options;
-            if let Some(name) = &cli.index {
-                let registry =
-                    wedjat_index::Registry::load(&wedjat_index::Registry::default_path())?;
-                let entries = registry.resolve(name)?;
-                let (candidates, problems) =
-                    wedjat_index::query::candidates_from(&entries, &cli.criteria, &options);
-                if !problems.is_empty() {
-                    return Err(problems.join("; "));
-                }
-                wedjat_index::query::options_for(&entries, &mut options);
-                options.restrict_to = Some(candidates);
-            }
-            wedjat_core::start(cli.criteria, options)
+            wedjat_cli::start(
+                cli.criteria,
+                cli.options,
+                cli.index.as_deref(),
+                cli.index_check_all,
+            )
         }
         _ => Err("the options do not describe a search".into()),
     }
@@ -153,11 +155,11 @@ pub unsafe extern "C" fn wedjat_search_start(
     error: *mut *mut c_char,
 ) -> *mut WedjatSearch {
     // SAFETY: forwarded from the caller's guarantees.
-    let result = unsafe { from_c(args_json) }.and_then(|a| start(&a));
+    let result = guarded(|| unsafe { from_c(args_json) }.and_then(|a| start(&a)));
     match result {
         Ok(search) => Box::into_raw(Box::new(WedjatSearch {
             search,
-            done: false,
+            done: AtomicBool::new(false),
         })),
         Err(e) => {
             // SAFETY: forwarded from the caller's guarantees.
@@ -180,25 +182,26 @@ pub unsafe extern "C" fn wedjat_search_next(
     timeout_ms: u32,
 ) -> *mut c_char {
     // SAFETY: the caller guarantees a live handle.
-    let Some(s) = (unsafe { search.as_mut() }) else {
+    let Some(s) = (unsafe { search.as_ref() }) else {
         return std::ptr::null_mut();
     };
-    if s.done {
-        return std::ptr::null_mut();
-    }
-    match s
-        .search
-        .events()
-        .recv_timeout(Duration::from_millis(u64::from(timeout_ms)))
-    {
-        Ok(event) => {
-            if matches!(event, SearchEvent::Finished(_)) {
-                s.done = true;
-            }
-            to_c(event_json(&event).to_string())
+    guarded(|| {
+        if s.done.load(Ordering::Acquire) {
+            return Ok(std::ptr::null_mut());
         }
-        Err(_) => std::ptr::null_mut(),
-    }
+        let wait = Duration::from_millis(u64::from(timeout_ms));
+        let event = match s.search.events().recv_timeout(wait) {
+            Ok(event) => event,
+            Err(e) if e.is_timeout() => return Ok(std::ptr::null_mut()),
+            // The search ended without saying so.
+            Err(_) => SearchEvent::Finished(s.search.stats()),
+        };
+        if matches!(event, SearchEvent::Finished(_)) && s.done.swap(true, Ordering::AcqRel) {
+            return Ok(std::ptr::null_mut());
+        }
+        Ok(to_c(event_json(&event).to_string()))
+    })
+    .unwrap_or(std::ptr::null_mut())
 }
 
 /// Asks a search to stop; a finished event still follows.
@@ -213,7 +216,8 @@ pub unsafe extern "C" fn wedjat_search_cancel(search: *mut WedjatSearch) {
     }
 }
 
-/// Stops (if needed) and releases a search.
+/// Stops (if needed) and releases a search. Waits until its threads have ended, so the
+/// library may be unloaded afterwards.
 ///
 /// # Safety
 /// `search` must be null or a handle from `wedjat_search_start`, not used afterwards.
@@ -222,7 +226,10 @@ pub unsafe extern "C" fn wedjat_search_free(search: *mut WedjatSearch) {
     if !search.is_null() {
         // SAFETY: the caller hands back ownership of a handle we created with Box::into_raw.
         let s = unsafe { Box::from_raw(search) };
-        s.search.cancel();
+        let _ = guarded(|| {
+            s.search.stop_and_wait();
+            Ok(())
+        });
     }
 }
 
@@ -237,27 +244,33 @@ pub unsafe extern "C" fn wedjat_search_run(
     error: *mut *mut c_char,
 ) -> *mut c_char {
     // SAFETY: forwarded from the caller's guarantees.
-    let result = unsafe { from_c(args_json) }.and_then(|a| start(&a));
-    let search = match result {
-        Ok(s) => s,
+    let result = guarded(|| {
+        // SAFETY: forwarded from the caller's guarantees.
+        let search = unsafe { from_c(args_json) }.and_then(|a| start(&a))?;
+        let (mut items, mut messages) = (Vec::new(), Vec::new());
+        let mut stats = None;
+        for event in search.events().iter() {
+            match event {
+                SearchEvent::Found(h) => items.push(hit_json(&h)),
+                SearchEvent::Message(m) => messages.push(message_json(&m)),
+                SearchEvent::Finished(s) => {
+                    stats = Some(s);
+                    break;
+                }
+            }
+        }
+        let stats = stats_json(&stats.unwrap_or_else(|| search.stats()));
+        search.stop_and_wait();
+        Ok(json!({ "items": items, "messages": messages, "stats": stats }).to_string())
+    });
+    match result {
+        Ok(text) => to_c(text),
         Err(e) => {
             // SAFETY: forwarded from the caller's guarantees.
             unsafe { set_error(error, e) };
-            return std::ptr::null_mut();
-        }
-    };
-    let (mut items, mut messages, mut stats) = (Vec::new(), Vec::new(), Value::Null);
-    for event in search.events().iter() {
-        match event {
-            SearchEvent::Found(h) => items.push(hit_json(&h)),
-            SearchEvent::Message(m) => messages.push(message_json(&m)),
-            SearchEvent::Finished(s) => {
-                stats = stats_json(&s);
-                break;
-            }
+            std::ptr::null_mut()
         }
     }
-    to_c(json!({ "items": items, "messages": messages, "stats": stats }).to_string())
 }
 
 /// Releases a string returned by this library.

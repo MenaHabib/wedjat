@@ -71,6 +71,51 @@ fn hex(bytes: &[u8]) -> String {
     s
 }
 
+enum State {
+    Md5(md5::Md5),
+    Sha1(sha1::Sha1),
+    Sha256(sha2::Sha256),
+    Sha512(Box<sha2::Sha512>),
+}
+
+impl State {
+    fn new(a: HashAlgorithm) -> Self {
+        match a {
+            HashAlgorithm::Md5 => State::Md5(md5::Md5::new()),
+            HashAlgorithm::Sha1 => State::Sha1(sha1::Sha1::new()),
+            HashAlgorithm::Sha256 => State::Sha256(sha2::Sha256::new()),
+            HashAlgorithm::Sha512 => State::Sha512(Box::new(sha2::Sha512::new())),
+        }
+    }
+
+    fn update(&mut self, data: &[u8]) {
+        match self {
+            State::Md5(h) => h.update(data),
+            State::Sha1(h) => h.update(data),
+            State::Sha256(h) => h.update(data),
+            State::Sha512(h) => h.update(data),
+        }
+    }
+
+    fn finish(self) -> String {
+        match self {
+            State::Md5(h) => hex(h.finalize().as_slice()),
+            State::Sha1(h) => hex(h.finalize().as_slice()),
+            State::Sha256(h) => hex(h.finalize().as_slice()),
+            State::Sha512(h) => hex(h.finalize().as_slice()),
+        }
+    }
+}
+
+/// Digests being computed over data that comes in pieces.
+pub struct Hasher(Vec<State>);
+
+impl Hasher {
+    pub fn update(&mut self, data: &[u8]) {
+        self.0.iter_mut().for_each(|s| s.update(data));
+    }
+}
+
 /// Matches files whose digest (for any configured algorithm) is in a wanted list.
 #[derive(Debug, Clone)]
 pub struct HashMatcher {
@@ -106,9 +151,21 @@ impl HashMatcher {
 
     /// Hashes `bytes` and reports the matching digests as lines (`SHA256: …`).
     pub fn find(&self, bytes: &[u8]) -> Option<TextMatch> {
+        let mut h = self.hasher();
+        h.update(bytes);
+        self.find_hashed(h)
+    }
+
+    /// Starts hashing data that comes in pieces; see [`find_hashed`](Self::find_hashed).
+    pub fn hasher(&self) -> Hasher {
+        Hasher(self.algorithms.iter().map(|a| State::new(*a)).collect())
+    }
+
+    /// Reports the matching digests of the data given to `hasher`.
+    pub fn find_hashed(&self, hasher: Hasher) -> Option<TextMatch> {
         let mut lines = Vec::new();
-        for (i, alg) in self.algorithms.iter().enumerate() {
-            let digest = alg.digest_hex(bytes);
+        for (i, (alg, state)) in self.algorithms.iter().zip(hasher.0).enumerate() {
+            let digest = state.finish();
             if self.wanted.contains(&digest) {
                 let prefix = format!("{alg}: ");
                 let text = format!("{prefix}{digest}");
