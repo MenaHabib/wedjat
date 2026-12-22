@@ -536,52 +536,63 @@ pub fn pst(path: &Path, opts: &Options, visit: &mut dyn FnMut(Item) -> bool) -> 
         }
     }
 
-    /// The folder that holds the user's folders. Offline copies don't name it; there it is a
-    /// folder with a fixed name, at most two levels below the root folder of the file.
-    fn top(store: &Rc<dyn Store>) -> std::io::Result<Rc<dyn Folder>> {
+    /// The folders that hold the user's folders. Offline copies don't name them; there they are
+    /// all folders with a fixed name, at most two levels below the root folder of the file. (One
+    /// is the mailbox, another the public folders, which may be empty.)
+    fn tops(store: &Rc<dyn Store>) -> std::io::Result<Vec<Rc<dyn Folder>>> {
         fn below(
             store: &Rc<dyn Store>,
             folder: &Rc<dyn Folder>,
             depth: usize,
-        ) -> Option<Rc<dyn Folder>> {
-            let subs: Vec<_> = folder
-                .hierarchy_table()?
-                .rows_matrix()
-                .filter_map(|r| {
-                    let id = NodeId::from(u32::from(r.id()));
-                    let id = store.properties().make_entry_id(id).ok()?;
-                    store.open_folder(&id).ok()
-                })
-                .collect();
-            let named = subs
-                .iter()
-                .find(|f| text(f.properties().get(0x3001)) == "IPM_SUBTREE");
-            if depth == 0 || named.is_some() {
-                return named.cloned();
+            found: &mut Vec<Rc<dyn Folder>>,
+        ) {
+            let Some(table) = folder.hierarchy_table() else {
+                return;
+            };
+            for row in table.rows_matrix() {
+                let id = NodeId::from(u32::from(row.id()));
+                let Ok(sub) = store
+                    .properties()
+                    .make_entry_id(id)
+                    .and_then(|id| store.open_folder(&id))
+                else {
+                    continue;
+                };
+                if text(sub.properties().get(0x3001)) == "IPM_SUBTREE" {
+                    found.push(sub);
+                } else if depth > 0 {
+                    below(store, &sub, depth - 1, found);
+                }
             }
-            subs.iter().find_map(|f| below(store, f, depth - 1))
         }
 
         let properties = store.properties();
         if let Ok(id) = properties.ipm_sub_tree_entry_id() {
-            return store.open_folder(&id);
+            return Ok(vec![store.open_folder(&id)?]);
         }
         let root = store.open_folder(&properties.make_entry_id(NID_ROOT_FOLDER)?)?;
-        Ok(below(store, &root, 1).unwrap_or(root))
+        let mut found = Vec::new();
+        below(store, &root, 1, &mut found);
+        if found.is_empty() {
+            found.push(root);
+        }
+        Ok(found)
     }
 
     let store = outlook_pst::open_store(path).map_err(|e| format!("cannot open PST store: {e}"))?;
-    let root = top(&store).map_err(|e| format!("cannot open PST folders: {e}"))?;
+    let tops = tops(&store).map_err(|e| format!("cannot open PST folders: {e}"))?;
     let mut walk = Walk {
         store: store.clone(),
         opts,
         count: 0,
         unreadable: 0,
     };
-    if walk.folder(&root, "", visit) {
-        return unread(walk.unreadable);
+    for top in &tops {
+        if !walk.folder(top, "", visit) {
+            return Ok(());
+        }
     }
-    Ok(())
+    unread(walk.unreadable)
 }
 
 #[cfg(test)]
