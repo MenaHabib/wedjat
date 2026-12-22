@@ -78,6 +78,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       MACOSX_DEPLOYMENT_TARGET: "12.0"
+      # With the C runtime inside, so that the programs start on every Windows computer.
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
+      CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -115,6 +118,10 @@ jobs:
               cp "$programs"/{wedjat,wedjat-cli,wedjat-idx,wedjat-reader}.exe "$programs/wedjat.dll" "$name/"
               cp THIRD-PARTY.txt bindings/c/wedjat.h README.md docs/GUIDE.md "$name/"
               cp LICENSE "$name/LICENSE.txt"
+              if grep -aiE 'vcruntime[0-9]+(_1)?\.dll|msvcp[0-9]+\.dll' "$name"/*.exe "$name"/*.dll > /dev/null; then
+                echo "::error::a program needs the Visual C++ runtime"
+                exit 1
+              fi
               7z a -tzip "dist/$name.zip" "$name" > /dev/null
               ;;
           esac
@@ -123,6 +130,7 @@ jobs:
           name: dist-${{ matrix.target }}
           path: dist/*
           if-no-files-found: error
+          retention-days: 7
 
   installer:
     name: Windows installers
@@ -152,6 +160,7 @@ jobs:
           name: dist-installers
           path: dist/*
           if-no-files-found: error
+          retention-days: 7
 
   publish:
     name: Sign and publish
