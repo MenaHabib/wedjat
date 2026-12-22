@@ -77,7 +77,10 @@ tests pass on Windows, macOS and Linux.
   - [x] One full run of the automatic tests on Windows, macOS and Linux (2026-12-22)
   - [ ] Trying the app and its installer on real Windows and on a Mac
   - [ ] Decisions about what is still open in [FEATURES.md](FEATURES.md): build it or leave it for later
-  - [x] Installers and packages (`packaging/`), with the licences of all libraries. The macOS one has not been built yet
+  - [x] Installers and packages (`packaging/`), with the licences of all libraries
+  - [x] Trial of the release workflow for Windows and Linux, Intel/AMD and ARM (2026-12-22, nothing published)
+  - [ ] The same for macOS, put off for now: the disk images have never been built. The workflow makes the Windows
+    installers and publishes only after all builds, those for macOS included
   - [x] [User guide](GUIDE.md)
   - [x] **Icon: the Eye of Horus in pixel art,** drawn by hand in three sizes (`apps/wedjat/src/icon.rs`) and only
     ever enlarged in whole steps. In the app the eye stands alone in the accent colour; the application icon is gold on
