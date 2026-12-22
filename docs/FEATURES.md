@@ -11,6 +11,7 @@ That is part of the release work (see [ROADMAP.md](ROADMAP.md)), like the open i
 - [x] Several searches open side by side in tabs
 - [x] Recent values remembered for every criteria field
 - [x] Guided search assistant and a regular-expression builder
+- [ ] Wedjat's own icon, a pixel-art Eye of Horus, in the app and as the application icon on every system
 
 ## File names
 

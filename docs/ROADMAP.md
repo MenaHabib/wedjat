@@ -76,7 +76,14 @@ A tick means that the milestone's main work is built. What is still open is name
   with a real device. Moved to M10: process priority, accented letters inside regular-expression character ranges.
 - [x] **Review:** data loss, security, wrong results and window freezes found in a review of M1–M9, corrected.
 - [ ] **M10 Release 1.0:** one full test run on Windows, macOS and Linux and trying every feature there; the open items above, or a decision to leave them for later;
-  installers; documentation; feature audit against [FEATURES.md](FEATURES.md).
+  the new icon (below); installers; documentation; feature audit against [FEATURES.md](FEATURES.md).
+  - **Icon: the Eye of Horus in pixel art.** An original drawing with the brow, the eye, the teardrop mark and the
+    spiral, in the blocky pixel style and amber colour of the present eye. It replaces the plain eye, which is only a
+    font character, in the title at the top left and on the start page. It also becomes the application icon, which
+    does not exist yet: window and taskbar, Windows programs (with the Explorer menu and saved files), macOS bundle,
+    Linux menu entry and file manager actions (a general search icon now), notifications and installers. Drawn by
+    hand on a small grid for 16 and 32 pixels, and enlarged in whole steps so that it stays sharp; checked on the
+    light and dark themes.
 - [ ] **After 1.0:** Python bindings; more UI languages.
 
 ## Verification approach
