@@ -2,8 +2,9 @@
 
 Wedjat's planned feature set for version 1.0. A ticked item is built and was tried on Linux. **Windows** programs were
 tried with Wine only: installing and removing, the app, searches, documents, mail, indexes, policies and converters.
-**Nothing has been run on real Windows or on macOS yet.** That is part of the release work (see
-[ROADMAP.md](ROADMAP.md)), like the open items here.
+On real Windows and on macOS the automatic tests pass, but
+**the app itself has not been tried there yet.** That is part of the release work (see [ROADMAP.md](ROADMAP.md)), like
+the open items here.
 
 ## Search window
 

@@ -44,7 +44,8 @@ apps/
 ## Milestones
 
 A tick means that the milestone's main work is built. What is still open is named with it, and unticked in
-[FEATURES.md](FEATURES.md). So far everything was tried on Linux, and the Windows programs with Wine.
+[FEATURES.md](FEATURES.md). So far everything was tried on Linux, and the Windows programs with Wine; the automatic
+tests pass on Windows, macOS and Linux.
 
 - [x] **M0 Foundation:** licensing (AGPL, trademarks), contribution and security policies, CI on
   Windows/macOS/Linux (started by hand, to save Actions minutes), dependency license gate, signed release
@@ -75,7 +76,8 @@ A tick means that the milestone's main work is built. What is still open is name
   with a real device.
 - [x] **Review:** data loss, security, wrong results and window freezes found in a review of M1–M9, corrected.
 - [ ] **M10 Release 1.0**
-  - [ ] One full test run on Windows, macOS and Linux, and trying every feature there. Done on Linux
+  - [x] One full run of the automatic tests on Windows, macOS and Linux (2026-12-22)
+  - [ ] Trying the app and its installer on real Windows and on a Mac
   - [ ] Decisions about what is still open in [FEATURES.md](FEATURES.md): build it or leave it for later
   - [x] Installers and packages (`packaging/`), with the licences of all libraries. The macOS one has not been built yet
   - [x] [User guide](GUIDE.md)
