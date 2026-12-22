@@ -610,7 +610,7 @@ pub fn options_drawer(app: &mut WedjatApp, ui: &mut Ui) {
                     ui.horizontal_wrapped(|ui| {
                         for l in &langs {
                             let mut on = o.languages.contains(l);
-                            if ui.checkbox(&mut on, l).changed() {
+                            if ui.checkbox(&mut on, wedjat_ocr::language_name(l)).on_hover_text(l).changed() {
                                 if on {
                                     o.languages.push(l.clone());
                                 } else {

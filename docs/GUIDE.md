@@ -18,8 +18,11 @@ Download the file for your system from the project's Releases page, and check it
 | Fedora and others with RPM | `wedjat-VERSION.x86_64.rpm` | `sudo dnf install ./wedjat-VERSION.x86_64.rpm` |
 | Other Linux systems | `wedjat-VERSION-linux-x86_64.tar.gz` | Unpack anywhere, then run `bin/wedjat` |
 
-To recognise text in pictures and scans, also install Tesseract: `sudo apt install tesseract-ocr`,
-`brew install tesseract`, or a Windows build from the Tesseract project's pages. Wedjat finds it by itself.
+Wedjat recognises text in pictures and scans with Tesseract. On Windows it comes with Wedjat, for English, Arabic,
+French, German and Spanish. For more languages, download their files from
+[tessdata_fast](https://github.com/tesseract-ocr/tessdata_fast) into the folder `tesseract\tessdata` next to Wedjat.
+On Linux and macOS install it yourself: `sudo apt install tesseract-ocr` or `brew install tesseract`. Wedjat finds it
+by itself, and prefers one that you installed.
 
 ## A first search
 

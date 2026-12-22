@@ -6,8 +6,8 @@
 // version 3 as published by the Free Software Foundation. Wedjat is distributed
 // WITHOUT ANY WARRANTY; see the LICENSE file for details.
 
-//! Text recognition (OCR). Wedjat runs the Tesseract program, which is installed separately
-//! (or shipped next to Wedjat), on pictures and on the pages of scanned PDFs.
+//! Text recognition (OCR). Wedjat runs the Tesseract program on pictures and on the pages of
+//! scanned PDFs. The Windows installer brings it along; elsewhere it is installed separately.
 
 pub mod process;
 
@@ -36,8 +36,15 @@ fn program_name() -> &'static str {
     }
 }
 
-/// Finds the Tesseract program: the configured path, next to Wedjat, on the `PATH`, then the
-/// usual install folders.
+/// The folder next to Wedjat's own programs in which its Tesseract is.
+fn own_folder() -> Option<PathBuf> {
+    let program = std::env::current_exe().ok()?;
+    Some(program.parent()?.join("tesseract"))
+}
+
+/// Finds the Tesseract program: the configured path, next to Wedjat, on the `PATH`, in the
+/// usual install folders, and last the one that came with Wedjat. (One that the user installed
+/// may have more languages.)
 pub fn find_tesseract(configured: Option<&Path>) -> Option<PathBuf> {
     if let Some(p) = configured.filter(|p| !p.as_os_str().is_empty()) {
         return p.is_file().then(|| p.to_path_buf());
@@ -49,7 +56,6 @@ pub fn find_tesseract(configured: Option<&Path>) -> Option<PathBuf> {
         .and_then(|e| e.parent().map(Path::to_path_buf))
     {
         candidates.push(dir.join(name));
-        candidates.push(dir.join("tesseract").join(name));
     }
     if let Some(path) = std::env::var_os("PATH") {
         candidates.extend(std::env::split_paths(&path).map(|d| d.join(name)));
@@ -76,6 +82,7 @@ pub fn find_tesseract(configured: Option<&Path>) -> Option<PathBuf> {
             candidates.push(PathBuf::from(dir).join(name));
         }
     }
+    candidates.extend(own_folder().map(|d| d.join(name)));
     candidates.into_iter().find(|p| p.is_file())
 }
 
@@ -83,6 +90,11 @@ fn command(exe: &Path) -> Command {
     let mut cmd = Command::new(exe);
     // One thread per recognition: Wedjat already runs several at once.
     cmd.env("OMP_THREAD_LIMIT", "1");
+    // The program that came with Wedjat has its own language data, whatever this variable says
+    // for another one.
+    if let Some(own) = own_folder().filter(|d| exe.parent() == Some(d.as_path())) {
+        cmd.env("TESSDATA_PREFIX", own.join("tessdata"));
+    }
     cmd
 }
 
@@ -122,6 +134,34 @@ pub fn languages(exe: &Path) -> Result<Vec<String>, String> {
     Ok(langs)
 }
 
+/// The name of a language whose code Tesseract uses; the code itself for less usual ones.
+pub fn language_name(code: &str) -> &str {
+    match code {
+        "ara" => "Arabic",
+        "chi_sim" => "Chinese (simplified)",
+        "chi_tra" => "Chinese (traditional)",
+        "deu" => "German",
+        "ell" => "Greek",
+        "eng" => "English",
+        "fas" => "Persian",
+        "fra" => "French",
+        "heb" => "Hebrew",
+        "hin" => "Hindi",
+        "ita" => "Italian",
+        "jpn" => "Japanese",
+        "kor" => "Korean",
+        "nld" => "Dutch",
+        "pol" => "Polish",
+        "por" => "Portuguese",
+        "rus" => "Russian",
+        "spa" => "Spanish",
+        "tur" => "Turkish",
+        "ukr" => "Ukrainian",
+        "urd" => "Urdu",
+        other => other,
+    }
+}
+
 /// A configured recogniser.
 #[derive(Debug, Clone)]
 pub struct Ocr {
@@ -134,6 +174,28 @@ pub struct Ocr {
 impl Ocr {
     /// Recognises the text of a picture file.
     pub fn image_file(&self, path: &Path) -> Result<String, String> {
+        // Not every Tesseract can read these.
+        let kind = path.extension().unwrap_or_default().to_ascii_lowercase();
+        if kind == "gif" || kind == "webp" {
+            let picture = image::ImageReader::open(path)
+                .and_then(|r| r.with_guessed_format())
+                .map_err(|e| e.to_string())?
+                .decode()
+                .map_err(|e| e.to_string())?;
+            // On white, where the picture is transparent.
+            let mut page = image::RgbaImage::from_pixel(
+                picture.width(),
+                picture.height(),
+                image::Rgba([255; 4]),
+            );
+            image::imageops::overlay(&mut page, &picture.to_rgba8(), 0, 0);
+            let mut png = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::ImageRgba8(page)
+                .to_luma8()
+                .write_to(&mut png, image::ImageFormat::Png)
+                .map_err(|e| e.to_string())?;
+            return self.image_bytes(&png.into_inner(), "png");
+        }
         let mut cmd = command(&self.exe);
         cmd.arg(path).arg("stdout");
         if !self.languages.is_empty() {

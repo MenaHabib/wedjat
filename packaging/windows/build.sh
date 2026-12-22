@@ -6,7 +6,8 @@
 #
 #   packaging/windows/build.sh VERSION PROGRAMS OUTPUT.exe
 #
-# PROGRAMS holds the Windows programs, wedjat.dll and THIRD-PARTY.txt.
+# PROGRAMS holds the Windows programs, wedjat.dll, THIRD-PARTY.txt and the folder "tesseract" made
+# by packaging/tesseract/build.sh.
 set -eu
 
 version=$1

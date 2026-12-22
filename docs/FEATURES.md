@@ -116,7 +116,8 @@ the open items here.
 - [x] Scanned PDF pages with any kind of picture, JBIG2 included: pages are drawn as they look, then recognised
 - [x] Recognition cache; skip PDFs that already contain text
 - [x] Works for pictures inside archives and mail, and in indexes
-- [ ] Ship Tesseract with the installers
+- [x] Tesseract comes with the Windows version, with five languages (on Windows for ARM it needs Windows 11). The Linux
+      packages recommend the system's own
 
 ## Results
 

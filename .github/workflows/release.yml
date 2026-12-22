@@ -111,7 +111,7 @@ jobs:
               packaging/macos/build.sh "$version" "$programs" THIRD-PARTY.txt "dist/wedjat-$version-macos-$arch.dmg"
               ;;
             *windows*)
-              # The installer is made from this archive in the next job.
+              # The next job adds text recognition and makes the final archive and the installer.
               case "$target" in aarch64*) arch=arm64 ;; *) arch=x64 ;; esac
               name="wedjat-$version-windows-$arch"
               mkdir "$name"
@@ -127,7 +127,7 @@ jobs:
           esac
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: dist-${{ matrix.target }}
+          name: ${{ contains(matrix.target, 'windows') && 'programs' || 'dist' }}-${{ matrix.target }}
           path: dist/*
           if-no-files-found: error
           retention-days: 7
@@ -142,17 +142,21 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          pattern: dist-*-windows-msvc
+          pattern: programs-*
           path: zips
           merge-multiple: true
       - name: Build
         run: |
           set -euo pipefail
-          sudo apt-get update && sudo apt-get install -y nsis
+          sudo apt-get update
+          sudo apt-get install -y nsis cmake ninja-build nasm g++-mingw-w64-x86-64-posix
           mkdir dist
+          packaging/tesseract/build.sh tesseract
           for zip in zips/*.zip; do
             name="$(basename "$zip" .zip)"
             unzip -q "$zip" -d programs
+            cp -r tesseract "programs/$name/"
+            (cd programs && zip -qr "../dist/$name.zip" "$name")
             packaging/windows/build.sh "${RELEASE_TAG#v}" "programs/$name" "dist/$name-setup.exe"
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

@@ -68,7 +68,6 @@ tests pass on Windows, macOS and Linux.
 - [x] **M7 Indexing:** indexes and groups, scheduler and monitor, shared indexes, an indexes window, index search
   interface, `wedjat-idx`. Still open: trying shared indexes on a real network share.
 - [x] **M8 OCR:** Tesseract component, languages, OCR cache, skipping PDFs that already have text.
-  Still open: shipping Tesseract with the installers (M10).
 - [x] **M9 Integration:** shell integration on each OS, alerts, external editors, Lua hooks, policies, single instance,
   portable mode, C ABI + C# wrapper, converter plug-ins, Windows portable-device (MTP) search.
   Still open: trying MTP with a real device, and the Finder integration on a Mac.

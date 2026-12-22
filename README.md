@@ -68,8 +68,8 @@ type. Run `wedjat-idx --help` for every command.
 ## Text recognition
 
 Text recognition (OCR) in pictures and scanned PDFs uses the free [Tesseract](https://github.com/tesseract-ocr/tesseract)
-program, which needs to be installed for now; Wedjat finds it automatically. Turn it on under More options → Text
-recognition, or with `--ocr` (see `wedjat-cli --list-ocr-langs`).
+program. It comes with Wedjat on Windows; on Linux and macOS, install it and Wedjat finds it. Turn it on under More
+options → Text recognition, or with `--ocr` (see `wedjat-cli --list-ocr-langs`).
 
 ## More
 

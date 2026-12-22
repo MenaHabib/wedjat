@@ -70,6 +70,15 @@ Section "Wedjat" Main
   WriteRegDWORD HKCU "${UNINSTALL}" "NoRepair" 1
 SectionEnd
 
+Section "Text recognition" Recognition
+  SetOutPath "$INSTDIR\tesseract"
+  File "${PROGRAMS}/tesseract/tesseract.exe"
+  File "${PROGRAMS}/tesseract/LICENCES.txt"
+  SetOutPath "$INSTDIR\tesseract\tessdata"
+  File "${PROGRAMS}/tesseract/tessdata/*.traineddata"
+  SetOutPath "$INSTDIR"
+SectionEnd
+
 Section "Explorer menu and saved searches" Shell
   nsExec::Exec '"$INSTDIR\wedjat.exe" --install-shell'
   Pop $0
@@ -81,6 +90,7 @@ SectionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
   !insertmacro MUI_DESCRIPTION_TEXT ${Main} "The app and the console tools."
+  !insertmacro MUI_DESCRIPTION_TEXT ${Recognition} "Finds text in pictures and scanned PDFs (Tesseract). English, Arabic, French, German and Spanish."
   !insertmacro MUI_DESCRIPTION_TEXT ${Shell} "Search with Wedjat in the menu of folders and drives, and opening of saved searches."
   !insertmacro MUI_DESCRIPTION_TEXT ${Desktop} "Wedjat on the desktop."
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
@@ -100,6 +110,16 @@ Section "Uninstall"
   Delete "$INSTDIR\README.md"
   Delete "$INSTDIR\GUIDE.md"
   Delete "$INSTDIR\uninstall.exe"
+  Delete "$INSTDIR\tesseract\tesseract.exe"
+  Delete "$INSTDIR\tesseract\LICENCES.txt"
+  ; Languages that were added stay.
+  Delete "$INSTDIR\tesseract\tessdata\eng.traineddata"
+  Delete "$INSTDIR\tesseract\tessdata\ara.traineddata"
+  Delete "$INSTDIR\tesseract\tessdata\fra.traineddata"
+  Delete "$INSTDIR\tesseract\tessdata\deu.traineddata"
+  Delete "$INSTDIR\tesseract\tessdata\spa.traineddata"
+  RMDir "$INSTDIR\tesseract\tessdata"
+  RMDir "$INSTDIR\tesseract"
   ; Only when nothing else is in it.
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\Wedjat.lnk"
