@@ -33,6 +33,11 @@ install -m 644 "$root/LICENSE" "$tree/usr/share/doc/wedjat/copyright"
 install -m 644 "$licences" "$tree/usr/share/doc/wedjat/THIRD-PARTY.txt"
 "$programs/wedjat" --write-package-files "$tree/usr/share"
 
+# The oldest C library that the programs run with depends on the system they were built on.
+glibc=$(for f in "$tree"/usr/bin/* "$tree/usr/lib/wedjat/libwedjat.so"; do objdump -T "$f"; done |
+  grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -V | tail -n 1)
+[ -n "$glibc" ] || { echo "can't tell which C library the programs need" >&2; exit 1; }
+
 # The archive: the same files, to unpack anywhere.
 name=wedjat-$version-linux-$machine
 mkdir "$work/$name"
@@ -58,7 +63,7 @@ Version: $(echo "$version" | tr - '~')
 Architecture: $arch
 Maintainer: Mena Nabil Habib <wedjat@0x4d4e.net>
 Installed-Size: $(du -sk "$tree" | cut -f1)
-Depends: libc6 (>= 2.35), libgcc-s1
+Depends: libc6 (>= $glibc), libgcc-s1
 Recommends: libxkbcommon0, libxkbcommon-x11-0, libgl1, libwayland-client0, tesseract-ocr
 Section: utils
 Priority: optional
@@ -78,7 +83,7 @@ Summary: Fast file and content search
 License: AGPL-3.0-only
 URL: https://github.com/MenaHabib/wedjat
 AutoReqProv: no
-Requires: glibc >= 2.35, libgcc
+Requires: glibc >= $glibc, libgcc
 Recommends: libxkbcommon, libxkbcommon-x11, mesa-libGL, libwayland-client, tesseract
 %define _build_id_links none
 %define __os_install_post %{nil}
