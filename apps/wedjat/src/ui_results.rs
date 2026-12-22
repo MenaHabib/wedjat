@@ -8,7 +8,7 @@
 
 //! The results table.
 
-use crate::app::WedjatApp;
+use crate::app::{Handover, WedjatApp};
 use crate::columns::Column;
 use crate::platform;
 use crate::tab::DetailTab;
@@ -25,6 +25,7 @@ enum Action {
     Reveal(usize),
     SaveCopy(usize),
     Edit(usize),
+    HandOver(Handover),
     CopyFiles,
     CopyPaths,
     CopyNames,
@@ -140,7 +141,11 @@ fn table(
         .id_salt(shown.iter().map(|c| c.index()).collect::<Vec<_>>())
         .striped(true)
         .resizable(true)
-        .sense(Sense::click())
+        .sense(if crate::native::DRAG {
+            Sense::click_and_drag()
+        } else {
+            Sense::click()
+        })
         .cell_layout(Layout::left_to_right(Align::Center))
         .min_scrolled_height(0.0);
     for &col in &shown {
@@ -254,6 +259,16 @@ fn table(
                 if resp.double_clicked() {
                     actions.push(Action::Open(idx));
                 }
+                if resp.drag_started_by(egui::PointerButton::Primary) {
+                    if !tab.selection.contains(&idx) {
+                        actions.push(Action::Click {
+                            pos,
+                            toggle: false,
+                            range: false,
+                        });
+                    }
+                    actions.push(Action::HandOver(Handover::Drag));
+                }
                 if resp.secondary_clicked() && !tab.selection.contains(&idx) {
                     actions.push(Action::Click {
                         pos,
@@ -307,6 +322,17 @@ fn table(
                         actions.push(Action::CopyNames);
                         ui.close();
                     }
+                    if crate::native::MENU && hit.source.is_none() {
+                        ui.separator();
+                        if ui
+                            .button("Explorer menu…")
+                            .on_hover_text("Open with, Send to, Properties and more")
+                            .clicked()
+                        {
+                            actions.push(Action::HandOver(Handover::Menu));
+                            ui.close();
+                        }
+                    }
                 });
             });
         });
@@ -342,6 +368,7 @@ fn apply(app: &mut WedjatApp, ui: &Ui, actions: Vec<Action>) {
             }
             Action::SaveCopy(idx) => app.save_result(idx),
             Action::CopyFiles => app.copy_files(),
+            Action::HandOver(what) => app.hand_over(what),
             Action::CopyPaths => app.copy_selected(&ctx, false),
             Action::CopyNames => app.copy_selected(&ctx, true),
             Action::ShowInViewer(pos) => {

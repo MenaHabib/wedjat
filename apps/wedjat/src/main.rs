@@ -21,6 +21,9 @@ mod form;
 mod format;
 mod history;
 mod icon;
+#[cfg(target_os = "macos")]
+mod mac_open;
+mod native;
 mod pages;
 mod platform;
 mod saved;
@@ -141,6 +144,8 @@ fn main() -> eframe::Result {
     if single::enabled() && single::hand_off(&args) {
         return Ok(());
     }
+    #[cfg(target_os = "macos")]
+    mac_open::listen();
     let startup = parse_startup(&args, &std::env::current_dir().unwrap_or_default());
     // The GPU renderer is preferred; fall back to OpenGL where it cannot start (virtual
     // machines, remote desktops, old drivers).

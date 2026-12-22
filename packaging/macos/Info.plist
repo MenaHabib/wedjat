@@ -15,5 +15,53 @@
   <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSHumanReadableCopyright</key><string>Copyright (C) 2026 Mena Nabil Habib. AGPL-3.0-only.</string>
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key><string>Wedjat saved search</string>
+      <key>CFBundleTypeRole</key><string>Editor</string>
+      <key>CFBundleTypeIconFile</key><string>wedjat</string>
+      <key>LSHandlerRank</key><string>Owner</string>
+      <key>LSItemContentTypes</key><array><string>net.0x4d4e.wedjat-search</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>Wedjat saved tab</string>
+      <key>CFBundleTypeRole</key><string>Editor</string>
+      <key>CFBundleTypeIconFile</key><string>wedjat</string>
+      <key>LSHandlerRank</key><string>Owner</string>
+      <key>LSItemContentTypes</key><array><string>net.0x4d4e.wedjat-tab</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>Wedjat workspace</string>
+      <key>CFBundleTypeRole</key><string>Editor</string>
+      <key>CFBundleTypeIconFile</key><string>wedjat</string>
+      <key>LSHandlerRank</key><string>Owner</string>
+      <key>LSItemContentTypes</key><array><string>net.0x4d4e.wedjat-workspace</string></array>
+    </dict>
+  </array>
+  <key>UTExportedTypeDeclarations</key>
+  <array>
+    <dict>
+      <key>UTTypeIdentifier</key><string>net.0x4d4e.wedjat-search</string>
+      <key>UTTypeDescription</key><string>Wedjat saved search</string>
+      <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict><key>public.filename-extension</key><array><string>wedjat-search</string></array></dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key><string>net.0x4d4e.wedjat-tab</string>
+      <key>UTTypeDescription</key><string>Wedjat saved tab</string>
+      <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict><key>public.filename-extension</key><array><string>wedjat-tab</string></array></dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key><string>net.0x4d4e.wedjat-workspace</string>
+      <key>UTTypeDescription</key><string>Wedjat workspace</string>
+      <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict><key>public.filename-extension</key><array><string>wedjat-workspace</string></array></dict>
+    </dict>
+  </array>
 </dict>
 </plist>

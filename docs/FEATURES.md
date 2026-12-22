@@ -101,7 +101,7 @@ the open items here.
 
 - [x] ZIP/JAR, 7Z, TAR, GZ, BZ2, XZ browsed like folders; choice of active archive types; archives inside archives
 - [x] Open, view and save a copy of found items inside archives and mail files
-- [ ] Drag found items out of archives
+- [x] Drag found items out of archives (Windows, macOS; built but not tried on macOS)
 - [x] PST mail stores (mail, contacts, calendar) without the mail client installed, with attachments, attached
       messages and the attachments of those
 - [x] Outlook offline copies (OST), also in the newer format of Outlook 2013 and later
@@ -127,7 +127,9 @@ the open items here.
 - [x] Folders listed before files
 - [x] Context menu: open, open in editor, show in folder, view, copy path or name
 - [x] Copying the files themselves, for pasting in a file manager; entries of archives and mail, too
-- [ ] The system's own context menu; dragging files out of the window
+- [x] The system's own context menu (Windows)
+- [x] Dragging files out of the window, also from several folders at once (Windows, macOS; built but not tried on macOS).
+      On Linux, Copy does the same
 - [x] Detail pane beside or below the results, or hidden
 - [x] Overview: counts and sizes found, searched, checked and pending, timings, errors and warnings
 - [x] Matches: highlighted matching lines, expandable surrounding lines, line numbers, open at a line
@@ -185,9 +187,10 @@ the open items here.
 - [x] Command-line tool for scripted searches with every criterion, option and output format
 - [x] File-manager integration on Windows (Explorer) and Linux (Files, Dolphin, Nemo): "Search with Wedjat" for
       folders and drives, and file associations for saved searches, tabs and workspaces
-- [ ] File-manager integration on macOS (a quick action for folders in Finder; built, not tried). Opening saved
-      searches from Finder is not possible yet
-- [ ] Optional replacement of the system search on Windows
+- [ ] File-manager integration on macOS (a quick action for folders in Finder, and opening saved searches,
+      tabs and workspaces; built, not tried)
+- [x] Keys that open Wedjat from any program on Windows (Ctrl+Alt+F, optional). Taking the place of the system's own
+      search is not offered: Windows 10 and 11 have no supported way to do it
 - [x] Sound and desktop notification when the first file is found and when a search ends
 - [x] Open a file at a line in an external editor, with presets for common editors
 - [x] Scripting hooks for custom name and line matching (Lua 5.4 without access to files, programs or the network)

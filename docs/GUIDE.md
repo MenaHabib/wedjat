@@ -25,7 +25,8 @@ To recognise text in pictures and scans, also install Tesseract: `sudo apt insta
 
 1. **File name:** for example `*.pdf;*.docx`. Leave it empty for all files.
 2. **Text in file:** for example `invoice AND paid`. Leave it empty to look at names only.
-3. **In folders:** where to look. Separate several folders with `;`, or press **…** for a list.
+3. **In folders:** where to look. Press **…** to choose folders. The arrow beside it adds more, or
+   shows them as a list; in the field, separate them with `;`.
 4. Press **Search** (F5). Esc stops.
 
 Results appear while the search runs. Select one to see its matching lines beside it. **More options** opens
@@ -86,8 +87,11 @@ Tools → Settings → Every search.
 
 ## Dates
 
-Fixed dates (`2026-12-21`, `21 Dec 2026`) and relative ones (`today -2 days`, `start of month`, `now -3 hours`) both
-work. A date means its first moment, so "before 2026-12-21" leaves that day out.
+Under "More options" → Dates, each field opens a calendar with a time. Below it are choices such as "7 days ago"; they
+are counted from the time of each search, which suits saved searches. In the column filters and the console tools,
+write dates as `2026-12-21`, `21 Dec 2026`, `today -2 days`, `start of month` or `now -3 hours`.
+
+A date means its first moment, so "before 21 Dec 2026" leaves that day out.
 
 ## Results
 
@@ -100,7 +104,8 @@ work. A date means its first moment, so "before 2026-12-21" leaves that day out.
 - **Going on from there:** "Search within" looks only in the results. ◀ and ▶ go through earlier searches without searching
   again. Select text with the mouse and press Ctrl+E to search for it in a new tab.
 - **Taking results along:** File → Export (CSV, HTML, XML, text), File → Copy found files (to a folder or ZIP), File →
-  Print, or right-click → Copy and paste in your file manager.
+  Print, or right-click → Copy and paste in your file manager. On Windows and macOS you can also drag results into
+  other programs, which get a copy. On Windows, right-click → Explorer menu shows the system's own menu.
 - **Keeping searches:** ★ adds a search to your favourites. File → Save search, tab or workspace writes a file you can
   open later or pass on.
 

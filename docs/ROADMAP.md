@@ -62,7 +62,6 @@ tests pass on Windows, macOS and Linux.
   text with highlights in the viewer; image gallery. Still to come:
   previews that keep the original document layout.
 - [x] **M4 Archives + email:** archives as virtual folders, copying out of archives, PST/MSG/EML/MBOX with attachments.
-  Still open: dragging items out of archives, newer OST files.
 - [x] **M5 Productivity:** favourites, back/forward through searches, refining within results, saved tabs,
   assistants, term colours, syntax colouring, themes. Still open: a new search from text selected with the mouse.
 - [x] **M6 Output:** export formats and encodings, XSLT, the reports, printing and preview, copying found files.
@@ -72,8 +71,7 @@ tests pass on Windows, macOS and Linux.
   Still open: shipping Tesseract with the installers (M10).
 - [x] **M9 Integration:** shell integration on each OS, alerts, external editors, Lua hooks, policies, single instance,
   portable mode, C ABI + C# wrapper, converter plug-ins, Windows portable-device (MTP) search.
-  Still open: Finder integration (with the macOS bundle in M10); replacing the Windows system search; trying MTP
-  with a real device.
+  Still open: trying MTP with a real device, and the Finder integration on a Mac.
 - [x] **Review:** data loss, security, wrong results and window freezes found in a review of M1–M9, corrected.
 - [ ] **M10 Release 1.0**
   - [x] One full run of the automatic tests on Windows, macOS and Linux (2026-12-22)

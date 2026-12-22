@@ -40,9 +40,16 @@ wedjat-extract.workspace = true
 wedjat-pdf.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+windows.workspace = true
+windows-core.workspace = true
 windows-sys.workspace = true
 winreg.workspace = true
 raw-window-handle.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+drag.workspace = true
+objc2.workspace = true
+objc2-foundation.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -312,6 +312,30 @@ pub fn window(ctx: &egui::Context, open: &mut bool, s: &mut Settings) -> bool {
                     ui.label("Window");
                     ui.checkbox(&mut s.single_window, "Open further launches as tabs in this window");
                     ui.end_row();
+                    #[cfg(windows)]
+                    {
+                        ui.label("Keys");
+                        // Whether the keys are set, and what went wrong when they were changed.
+                        let known = egui::Id::unique("start-menu-keys");
+                        let (mut on, mut problem) = ui
+                            .data(|d| d.get_temp::<(bool, String)>(known))
+                            .unwrap_or_else(|| (crate::shell::has_hotkey(), String::new()));
+                        ui.vertical(|ui| {
+                            if ui
+                                .checkbox(&mut on, "Ctrl+Alt+F opens Wedjat from any program")
+                                .on_hover_text("The keys belong to Wedjat's entry in the Start menu")
+                                .changed()
+                            {
+                                problem = crate::shell::set_hotkey(on).err().unwrap_or_default();
+                                on = crate::shell::has_hotkey();
+                            }
+                            if !problem.is_empty() {
+                                ui.colored_label(ui.visuals().error_fg_color, &problem);
+                            }
+                        });
+                        ui.data_mut(|d| d.insert_temp(known, (on, problem)));
+                        ui.end_row();
+                    }
                     crate::widgets::row_label(ui, "Folders");
                     ui.vertical(|ui| {
                         let mode = wedjat_core::paths::mode();

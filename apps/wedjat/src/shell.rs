@@ -24,11 +24,16 @@ fn exe() -> Result<PathBuf, String> {
 }
 
 #[cfg(windows)]
-pub use imp::{SENDER, register_sender};
+pub use imp::{SENDER, has_hotkey, register_sender, set_hotkey};
 
 #[cfg(windows)]
 mod imp {
     use super::{MENU_LABEL, exe};
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile, STGM_READ,
+    };
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+    use windows::core::{HSTRING, Interface};
     use winreg::RegKey;
     use winreg::enums::HKEY_CURRENT_USER;
 
@@ -100,6 +105,65 @@ mod imp {
 
     pub fn installed() -> bool {
         classes().is_ok_and(|c| c.open_subkey("Directory\\shell\\Wedjat").is_ok())
+    }
+
+    /// Ctrl+Alt+F: the key's letter, and the marks for Ctrl and Alt above it.
+    const HOTKEY: u16 = 0x0600 | b'F' as u16;
+
+    /// The entry in the Start menu, which the installer makes as well. Windows watches the keys
+    /// of the entries there.
+    fn start_menu_entry() -> Result<std::path::PathBuf, String> {
+        let programs = dirs::config_dir()
+            .ok_or("the Start menu folder is unknown")?
+            .join("Microsoft\\Windows\\Start Menu\\Programs");
+        Ok(programs.join("Wedjat.lnk"))
+    }
+
+    /// The entry as an object, read from its file if there is one.
+    #[allow(unsafe_code)]
+    fn link(file: &std::path::Path) -> windows::core::Result<IShellLinkW> {
+        // SAFETY: called on the thread of the window, where the window library has set up COM;
+        // the name outlives the call.
+        unsafe {
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+            if file.exists() {
+                link.cast::<IPersistFile>()?
+                    .Load(&HSTRING::from(file), STGM_READ)?;
+            }
+            Ok(link)
+        }
+    }
+
+    /// Whether Ctrl+Alt+F opens Wedjat from any program.
+    pub fn has_hotkey() -> bool {
+        #[allow(unsafe_code)]
+        start_menu_entry().is_ok_and(|file| {
+            // SAFETY: the call only returns a number.
+            link(&file).and_then(|l| unsafe { l.GetHotkey() }) == Ok(HOTKEY)
+        })
+    }
+
+    /// Sets or removes the keys, and makes the Start menu entry if there is none.
+    #[allow(unsafe_code)]
+    pub fn set_hotkey(on: bool) -> Result<(), String> {
+        let file = start_menu_entry()?;
+        if !on && !file.exists() {
+            return Ok(());
+        }
+        let exe = exe()?;
+        let save = || -> windows::core::Result<()> {
+            let link = link(&file)?;
+            let path = HSTRING::from(file.as_path());
+            // SAFETY: as in `link`; the names outlive the calls.
+            unsafe {
+                if on {
+                    link.SetPath(&HSTRING::from(exe.as_path()))?;
+                }
+                link.SetHotkey(if on { HOTKEY } else { 0 })?;
+                link.cast::<IPersistFile>()?.Save(&path, true)
+            }
+        };
+        save().map_err(|e| format!("the shortcut could not be saved: {}", e.message()))
     }
 
     /// The name under which Windows knows the sender of notifications.

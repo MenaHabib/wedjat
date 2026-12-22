@@ -118,8 +118,33 @@ struct Asking {
     programs: Vec<String>,
 }
 
+/// What the system does with the selected files, see [`WedjatApp::hand_over`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Handover {
+    Drag,
+    Menu,
+}
+
+type FilesOnDisk = Result<Vec<std::path::PathBuf>, String>;
+
+/// The files of results; entries of archives and mail files are unpacked.
+fn on_disk(
+    hits: &[std::sync::Arc<wedjat_core::FileHit>],
+    containers: &wedjat_core::ContainerOptions,
+) -> FilesOnDisk {
+    hits.iter()
+        .map(|hit| match &hit.source {
+            Some(src) => wedjat_core::extract_virtual_temp(src, containers),
+            None => std::path::absolute(&hit.path).map_err(|e| e.to_string()),
+        })
+        .collect()
+}
+
 pub struct WedjatApp {
     ctx: egui::Context,
+    handover: Option<(Handover, std::sync::mpsc::Receiver<FilesOnDisk>)>,
+    /// How many more frames to draw before.
+    handover_wait: u8,
     pub tabs: Vec<SearchTab>,
     pub active: usize,
     pub full_mode: bool,
@@ -263,6 +288,8 @@ impl WedjatApp {
         let open = startup.open.clone();
         let mut app = WedjatApp {
             ctx: cc.egui_ctx.clone(),
+            handover: None,
+            handover_wait: 0,
             tabs: vec![tab],
             active: 0,
             full_mode: get("ui.full_mode").is_some_and(|v| v == "true"),
@@ -558,6 +585,55 @@ impl WedjatApp {
         }
     }
 
+    /// Hands the selected files to the system: to its context menu, or to be dragged. Entries of
+    /// archives and mail files are unpacked to a temporary folder first.
+    pub fn hand_over(&mut self, what: Handover) {
+        if self.handover.is_some() {
+            return;
+        }
+        let tab = &self.tabs[self.active];
+        let (hits, containers) = (tab.selected(), tab.containers.clone());
+        if hits.is_empty() {
+            return;
+        }
+        let (send, files) = std::sync::mpsc::channel();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let _ = send.send(on_disk(&hits, &containers));
+            ctx.request_repaint();
+        });
+        self.handover = Some((what, files));
+        self.handover_wait = if what == Handover::Menu { 2 } else { 0 };
+    }
+
+    /// Continues with [`Self::hand_over`] once the files are there. The system then takes over
+    /// until the menu is closed or the files are dropped.
+    fn finish_handover(&mut self, frame: &eframe::Frame) {
+        let Some((what, files)) = &self.handover else {
+            return;
+        };
+        let what = *what;
+        // First a picture without our own menu: the system's stops all drawing.
+        if self.handover_wait > 0 {
+            self.handover_wait -= 1;
+            self.ctx.request_repaint();
+            return;
+        }
+        let files = match files.try_recv() {
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(_) => Err("the files could not be read".into()),
+            Ok(files) => files,
+        };
+        self.handover = None;
+        let done = files.and_then(|files| match what {
+            Handover::Drag => crate::native::drag(frame, &files),
+            Handover::Menu => crate::native::menu(frame, &files),
+        });
+        if let Err(e) = done {
+            self.notice = Some(format!("⚠ {e}"));
+        }
+    }
+
     /// Copies the selected files themselves, for pasting in a file manager. Entries of archives
     /// and mail files are unpacked to a temporary folder first.
     pub fn copy_files(&mut self) {
@@ -568,13 +644,7 @@ impl WedjatApp {
         }
         let clipboard = self.clipboard.clone();
         self.run_task("Copying", move || {
-            let mut files = Vec::with_capacity(hits.len());
-            for hit in &hits {
-                files.push(match &hit.source {
-                    Some(src) => wedjat_core::extract_virtual_temp(src, &containers)?,
-                    None => std::path::absolute(&hit.path).map_err(|e| e.to_string())?,
-                });
-            }
+            let files = on_disk(&hits, &containers)?;
             let mut held = clipboard
                 .lock()
                 .map_err(|_| "the clipboard is not available")?;
@@ -1455,7 +1525,12 @@ impl WedjatApp {
 }
 
 impl eframe::App for WedjatApp {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.finish_handover(frame);
+        #[cfg(target_os = "macos")]
+        for path in crate::mac_open::files(ctx) {
+            self.open_file(&path);
+        }
         let mut running = false;
         if self.indexes.poll() {
             running = true;
