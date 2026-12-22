@@ -330,18 +330,20 @@ mod tests {
 
     #[test]
     fn allowed_and_disabled_folders() {
+        // Windows paths are only complete with a drive.
+        let at = |path: &str| format!("{}{path}", if cfg!(windows) { "C:" } else { "" });
         let p = Policy {
-            allowed_search_paths: vec!["/data".into()],
-            disabled_search_paths: vec!["/data/secret".into()],
+            allowed_search_paths: vec![at("/data")],
+            disabled_search_paths: vec![at("/data/secret")],
             ..Policy::default()
         };
         let r = p.path_rules();
-        assert!(r.permits(Path::new("/data/a.txt")));
-        assert!(!r.permits(Path::new("/data/secret/b.txt")));
-        assert!(!r.permits(Path::new("/home/x.txt")));
-        assert!(r.may_enter(Path::new("/")));
-        assert!(!r.may_enter(Path::new("/home")));
-        assert!(!r.may_enter(Path::new("/data/secret")));
+        assert!(r.permits(at("/data/a.txt").as_ref()));
+        assert!(!r.permits(at("/data/secret/b.txt").as_ref()));
+        assert!(!r.permits(at("/home/x.txt").as_ref()));
+        assert!(r.may_enter(at("/").as_ref()));
+        assert!(!r.may_enter(at("/home").as_ref()));
+        assert!(!r.may_enter(at("/data/secret").as_ref()));
         let parsed: Policy =
             serde_json::from_str(r#"{"DisabledSearchPaths":["/x"],"DisableScripts":true}"#)
                 .unwrap();

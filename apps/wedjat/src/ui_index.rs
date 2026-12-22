@@ -64,7 +64,11 @@ struct Watching {
 enum Answer {
     Info(String, Box<IndexInfo>),
     /// With the number of the attempt.
-    Watching(String, u64, Result<(Watcher, Receiver<Change>), String>),
+    Watching(
+        String,
+        u64,
+        Result<Box<(Watcher, Receiver<Change>)>, String>,
+    ),
     WatchProblem(String, String),
 }
 
@@ -254,7 +258,8 @@ impl IndexService {
                         self.info.insert(name, *info);
                     }
                 }
-                Answer::Watching(name, attempt, Ok((watcher, changes))) => {
+                Answer::Watching(name, attempt, Ok(watching)) => {
+                    let (watcher, changes) = *watching;
                     // Otherwise the settings were changed meanwhile.
                     if self.not_watching.get(&name) == Some(&attempt) {
                         self.not_watching.remove(&name);
@@ -504,7 +509,7 @@ impl IndexService {
                     },
                 )
             });
-            Answer::Watching(e.name, attempt, watcher.map(|w| (w, rx)))
+            Answer::Watching(e.name, attempt, watcher.map(|w| Box::new((w, rx))))
         });
     }
 
