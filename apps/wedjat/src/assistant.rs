@@ -132,7 +132,7 @@ pub fn assistant_window(
                     ui.heading("Where should Wedjat look?");
                     ui.label("Folders separated by ;");
                     ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut a.locations).desired_width(300.0));
+                        ui.add(crate::widgets::field(&mut a.locations).desired_width(300.0));
                         if ui.button("Browse…").clicked()
                             && let Some(dir) = rfd::FileDialog::new().pick_folder()
                         {
@@ -290,7 +290,7 @@ pub fn regex_window(ctx: &egui::Context, b: &mut RegexBuilder) -> Option<(Target
                 ui.checkbox(&mut b.case_sensitive, "Match case");
             });
             ui.add(
-                egui::TextEdit::singleline(&mut b.pattern)
+                crate::widgets::field(&mut b.pattern)
                     .font(egui::TextStyle::Monospace)
                     .hint_text("pattern")
                     .desired_width(f32::INFINITY),

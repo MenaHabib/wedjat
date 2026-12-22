@@ -8,9 +8,10 @@
 
 //! One search tab: its criteria, the running search, results, view and selection.
 
-use crate::columns::{Column, ColumnFilter};
+use crate::columns::{Column, ColumnFilter, Details, NO_DETAILS};
 use crate::form::CriteriaForm;
-use crate::viewer::Viewer;
+use crate::pages::Pages;
+use crate::viewer::{Showing, Viewer};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,6 +27,7 @@ pub enum DetailTab {
     Overview,
     Matches,
     Viewer,
+    Pages,
     Gallery,
 }
 
@@ -88,6 +90,45 @@ struct Loading {
     viewer: Receiver<Viewer>,
 }
 
+/// Facts about results that are looked up in the background, for the columns that show them.
+#[derive(Default)]
+struct Lookup {
+    /// By result, as far as looked up.
+    found: Vec<Details>,
+    author: bool,
+    running: Option<(Arc<AtomicBool>, Receiver<Vec<Details>>)>,
+}
+
+impl Drop for Lookup {
+    fn drop(&mut self) {
+        if let Some((stop, _)) = &self.running {
+            stop.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+fn look_up(hit: &FileHit, author: bool) -> Details {
+    // Entries of archives and mail files have no owner or version of their own.
+    if hit.source.is_some() {
+        return Details::default();
+    }
+    let (product_version, file_version) = if hit.is_dir {
+        Default::default()
+    } else {
+        wedjat_walk::details::versions(&hit.path).unwrap_or_default()
+    };
+    Details {
+        owner: wedjat_walk::details::owner(&hit.path).unwrap_or_default(),
+        last_author: if author && !hit.is_dir {
+            wedjat_extract::last_author(&hit.path).unwrap_or_default()
+        } else {
+            String::new()
+        },
+        product_version,
+        file_version,
+    }
+}
+
 impl Drop for Loading {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
@@ -109,11 +150,16 @@ pub struct SearchTab {
     pub term_cache: HashMap<(usize, u64), Vec<u8>>,
     /// Colour source code in the viewer (from the settings).
     pub syntax_colouring: bool,
+    /// Width of tab characters in the viewer (from the settings).
+    pub tab_width: usize,
     /// Whether the first-result alert was given for the running search.
     pub found_alerted: bool,
     pub title: String,
     search: Option<Search>,
     pub results: Vec<Arc<FileHit>>,
+    lookup: Lookup,
+    /// Location filters from the settings, used in every search.
+    pub global_filters: Vec<String>,
     pub messages: Vec<Message>,
     pub stats: Option<Stats>,
     pub error: Option<String>,
@@ -132,6 +178,8 @@ pub struct SearchTab {
     pub detail: DetailTab,
     pub viewer: Option<Viewer>,
     loading: Option<Loading>,
+    /// The pages of the selected PDF.
+    pub pages: Option<Pages>,
     /// Matching lines whose surrounding lines are expanded: (result index, line number).
     pub expanded: HashSet<(usize, u64)>,
     highlighter: Option<Arc<Highlighter>>,
@@ -156,9 +204,12 @@ impl SearchTab {
             index_documents: None,
             term_cache: HashMap::new(),
             syntax_colouring: true,
+            tab_width: 4,
             found_alerted: false,
             search: None,
             results: Vec::new(),
+            lookup: Lookup::default(),
+            global_filters: Vec::new(),
             messages: Vec::new(),
             stats: None,
             error: None,
@@ -175,6 +226,7 @@ impl SearchTab {
             detail: DetailTab::Matches,
             viewer: None,
             loading: None,
+            pages: None,
             expanded: HashSet::new(),
             highlighter: None,
             bases: Vec::new(),
@@ -227,12 +279,16 @@ impl SearchTab {
         self.found_alerted = false;
         self.error = None;
         self.results.clear();
+        self.lookup = Lookup::default();
         self.messages.clear();
         self.stats = None;
         self.reset_view();
         self.refined = matches!(source, Source::Within(_));
         self.via_index = None;
         self.index_documents = None;
+        options
+            .global_filters
+            .extend(self.global_filters.iter().cloned());
         self.apply_form_state(&criteria, &options);
         let started = match source {
             Source::Locations => wedjat_core::start(criteria, options),
@@ -289,6 +345,7 @@ impl SearchTab {
         self.selection.clear();
         self.anchor = None;
         self.forget_viewer();
+        self.pages = None;
         self.expanded.clear();
         self.term_cache.clear();
         self.title = self.form.title();
@@ -336,6 +393,7 @@ impl SearchTab {
         self.search = None;
         self.form = s.form;
         self.results = s.results;
+        self.lookup = Lookup::default();
         self.messages = s.messages;
         self.stats = s.stats;
         self.refined = s.refined;
@@ -513,16 +571,82 @@ impl SearchTab {
                 Column::ALL
                     .iter()
                     .zip(filters)
-                    .all(|(c, f)| f.accepts(*c, &results[i]))
+                    .all(|(c, f)| f.accepts(*c, &results[i], self.details(i)))
             })
             .collect();
         if let Some((col, ascending)) = self.sort {
             view.sort_by(|&a, &b| {
-                let o = col.compare(&results[a], &results[b]);
+                let o = col.compare(
+                    (&results[a], self.details(a)),
+                    (&results[b], self.details(b)),
+                );
                 if ascending { o } else { o.reverse() }
             });
         }
         self.view = view;
+    }
+
+    /// What is known about a result for the slower columns.
+    pub fn details(&self, result: usize) -> &Details {
+        self.lookup.found.get(result).unwrap_or(&NO_DETAILS)
+    }
+
+    /// Looks up what the shown columns need, in the background. Returns whether that is still
+    /// going on.
+    pub fn look_up(&mut self, shown: &[Column]) -> bool {
+        const AT_ONCE: usize = 200;
+        if !shown.iter().any(|c| c.is_slow()) {
+            return false;
+        }
+        let author = shown.contains(&Column::LastAuthor);
+        if author && !self.lookup.author {
+            self.lookup = Lookup::default();
+            self.lookup.author = author;
+        }
+        if let Some((_, answers)) = &self.lookup.running {
+            match answers.try_recv() {
+                Ok(found) => {
+                    self.lookup.found.extend(found);
+                    self.lookup.running = None;
+                    let slow = |c: Column| c.is_slow();
+                    let matters = self.sort.is_some_and(|(c, _)| slow(c))
+                        || Column::ALL
+                            .iter()
+                            .zip(&self.filters)
+                            .any(|(c, f)| slow(*c) && !matches!(f, ColumnFilter::None));
+                    if matters {
+                        self.view_dirty = true;
+                    }
+                }
+                Err(TryRecvError::Empty) => return true,
+                Err(TryRecvError::Disconnected) => {
+                    // It stopped unexpectedly: go on after these results.
+                    let next = (self.lookup.found.len() + AT_ONCE).min(self.results.len());
+                    self.lookup.found.resize(next, Details::default());
+                    self.lookup.running = None;
+                }
+            }
+        }
+        let from = self.lookup.found.len();
+        if from >= self.results.len() {
+            return false;
+        }
+        let to = (from + AT_ONCE).min(self.results.len());
+        let hits: Vec<Arc<FileHit>> = self.results[from..to].to_vec();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = channel();
+        self.lookup.running = Some((stop.clone(), rx));
+        std::thread::spawn(move || {
+            let mut found = Vec::with_capacity(hits.len());
+            for hit in &hits {
+                if stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                found.push(look_up(hit, author));
+            }
+            let _ = tx.send(found);
+        });
+        true
     }
 
     /// Header click: sort by `col`, toggling the direction on repeated clicks.
@@ -636,6 +760,25 @@ impl SearchTab {
     }
 
     /// Loads the focused file into the viewer if the viewer is showing another file.
+    /// Opens the selected PDF for showing its pages, when they are wanted.
+    pub fn sync_pages(&mut self) {
+        let wanted = self
+            .focused()
+            .filter(|h| self.detail == DetailTab::Pages && Pages::can_show(h))
+            .cloned();
+        match wanted {
+            None => self.pages = None,
+            Some(hit) if self.pages.as_ref().is_some_and(|p| p.path == hit.path) => {}
+            Some(hit) => {
+                self.pages = Some(Pages::open(
+                    &hit,
+                    self.highlighter.clone(),
+                    self.containers.clone(),
+                ));
+            }
+        }
+    }
+
     pub fn sync_viewer(&mut self) {
         if self.detail != DetailTab::Viewer {
             return;
@@ -677,7 +820,10 @@ impl SearchTab {
         });
         let highlighter = self.highlighter.clone();
         let (documents, containers) = (self.documents.clone(), self.containers.clone());
-        let syntax = self.syntax_colouring;
+        let showing = Showing {
+            syntax: self.syntax_colouring,
+            tab_width: self.tab_width,
+        };
         std::thread::spawn(move || {
             // Moving quickly through the results doesn't read every file passed.
             std::thread::sleep(Duration::from_millis(60));
@@ -691,7 +837,7 @@ impl SearchTab {
                 highlighter.as_deref(),
                 &documents,
                 &containers,
-                syntax,
+                showing,
             ));
         });
     }

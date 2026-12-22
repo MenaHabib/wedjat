@@ -80,9 +80,12 @@ pub fn onenote(bytes: &[u8], path: &Path) -> Result<String, String> {
 }
 
 pub fn exif(bytes: &[u8]) -> Result<String, String> {
-    let data = exif::Reader::new()
-        .read_from_container(&mut std::io::Cursor::new(bytes))
-        .map_err(|e| format!("no image metadata: {e}"))?;
+    let data = match exif::Reader::new().read_from_container(&mut std::io::Cursor::new(bytes)) {
+        Ok(data) => data,
+        // Most pictures have none.
+        Err(exif::Error::NotFound(_)) => return Ok(String::new()),
+        Err(e) => return Err(format!("cannot read image metadata: {e}")),
+    };
     let mut out = String::new();
     for field in data.fields() {
         out.push_str(&format!(

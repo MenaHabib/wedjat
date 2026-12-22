@@ -10,6 +10,7 @@
 //! filters, walking them in parallel, and reading file attributes.
 
 mod attributes;
+pub mod details;
 mod location;
 pub mod priority;
 mod walker;

@@ -9,6 +9,22 @@
 //! `wedjat-idx`: creates, updates and searches Wedjat indexes from the command line, for
 //! scripts and for the operating system's task scheduler.
 
+/// Prints a line. When nobody reads the output any more (`| head`), it is left out.
+macro_rules! say {
+    ($($text:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), $($text)*);
+    }};
+}
+
+/// The same for the error stream.
+macro_rules! warn {
+    ($($text:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($text)*);
+    }};
+}
+
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
@@ -68,7 +84,7 @@ fn main() -> ExitCode {
     match args.and_then(|a| run(&a)) {
         Ok(code) => code,
         Err(e) => {
-            eprintln!("wedjat-idx: {e}");
+            warn!("wedjat-idx: {e}");
             ExitCode::from(2)
         }
     }
@@ -203,11 +219,11 @@ impl Args {
 fn run(raw: &[String]) -> Result<ExitCode, String> {
     let a = parse(raw)?;
     if a.has("help") || raw.is_empty() {
-        println!("{}\n\n{HELP}", wedjat_core::banner());
+        say!("{}\n\n{HELP}", wedjat_core::banner());
         return Ok(ExitCode::SUCCESS);
     }
     if a.has("version") {
-        println!("{}", wedjat_core::banner());
+        say!("{}", wedjat_core::banner());
         return Ok(ExitCode::SUCCESS);
     }
     check(&a)?;
@@ -255,7 +271,7 @@ fn run(raw: &[String]) -> Result<ExitCode, String> {
                 })?;
                 WedjatIndex::create(&dir, def)
             })?;
-            println!("created index '{name}' in {}", dir.display());
+            say!("created index '{name}' in {}", dir.display());
             if !a.has("no-update") {
                 let s = update(&mut ix, UpdateMode::Incremental)?;
                 print_summary(&name, &s);
@@ -269,7 +285,7 @@ fn run(raw: &[String]) -> Result<ExitCode, String> {
             };
             for e in reg.resolve(a.arg(1, "index name")?)? {
                 if e.reference {
-                    println!(
+                    say!(
                         "'{}' is a reference to an index kept elsewhere; skipped",
                         e.name
                     );
@@ -282,13 +298,13 @@ fn run(raw: &[String]) -> Result<ExitCode, String> {
         }
         "list" => {
             if reg.indexes.is_empty() {
-                println!("no indexes (create one with: wedjat-idx create NAME LOCATIONS)");
+                say!("no indexes (create one with: wedjat-idx create NAME LOCATIONS)");
             }
             for e in &reg.indexes {
                 match WedjatIndex::open(&e.dir) {
                     Ok(ix) => {
                         let st = ix.status();
-                        println!(
+                        say!(
                             "{:<16} {:>9} items {:>10}  updated {}{}  {}",
                             e.name,
                             ix.item_count(),
@@ -300,16 +316,16 @@ fn run(raw: &[String]) -> Result<ExitCode, String> {
                             e.dir.display()
                         );
                         if let Some(p) = ix.problem() {
-                            println!("{:<16} {p}", "");
+                            say!("{:<16} {p}", "");
                         } else if ix.needs_rebuild() || st.incomplete {
-                            println!("{:<16} needs an update: wedjat-idx update {}", "", e.name);
+                            say!("{:<16} needs an update: wedjat-idx update {}", "", e.name);
                         }
                     }
-                    Err(err) => println!("{:<16} unavailable: {err}", e.name),
+                    Err(err) => say!("{:<16} unavailable: {err}", e.name),
                 }
             }
             for g in &reg.groups {
-                println!("{:<16} group: {}", g.name, g.members.join(", "));
+                say!("{:<16} group: {}", g.name, g.members.join(", "));
             }
         }
         "info" => {
@@ -319,10 +335,10 @@ fn run(raw: &[String]) -> Result<ExitCode, String> {
                 .clone();
             let ix = WedjatIndex::open(&e.dir)?;
             let st = ix.status();
-            println!("name:        {}", e.name);
-            println!("folder:      {}", e.dir.display());
-            println!("locations:   {}", ix.def.locations);
-            println!(
+            say!("name:        {}", e.name);
+            say!("folder:      {}", e.dir.display());
+            say!("locations:   {}", ix.def.locations);
+            say!(
                 "file names:  {}",
                 if ix.def.file_names.is_empty() {
                     "all"
@@ -330,17 +346,17 @@ fn run(raw: &[String]) -> Result<ExitCode, String> {
                     &ix.def.file_names
                 }
             );
-            println!(
+            say!(
                 "words:       {}",
                 if ix.def.content { "yes" } else { "names only" }
             );
-            println!(
+            say!(
                 "stored text: {}",
                 if ix.def.store_text { "yes" } else { "no" }
             );
-            println!("items:       {}", ix.item_count());
-            println!("size:        {}", human(ix.size_on_disk()));
-            println!(
+            say!("items:       {}", ix.item_count());
+            say!("size:        {}", human(ix.size_on_disk()));
+            say!(
                 "updated:     {} ({} ms, {} problem(s))",
                 st.last_update
                     .map(|t| wedjat_report::format_time(Some(t)))
@@ -349,22 +365,22 @@ fn run(raw: &[String]) -> Result<ExitCode, String> {
                 st.errors
             );
             if let Some(err) = st.last_error {
-                println!("first problem: {err}");
+                say!("first problem: {err}");
             }
             if let Some(p) = ix.problem() {
-                println!("state:       {p}");
+                say!("state:       {p}");
             } else if st.incomplete {
-                println!("state:       the last update did not finish; run update again");
+                say!("state:       the last update did not finish; run update again");
             } else if ix.needs_rebuild() {
-                println!("state:       the settings were changed; run update");
+                say!("state:       the settings were changed; run update");
             }
             if st.ocr_missing {
-                println!("OCR:         Tesseract was not found; pictures were not read");
+                say!("OCR:         Tesseract was not found; pictures were not read");
             }
             if e.reference {
-                println!("reference:   yes (updated elsewhere)");
+                say!("reference:   yes (updated elsewhere)");
                 for m in &e.path_map {
-                    println!("path map:    {} -> {}", m.from, m.to);
+                    say!("path map:    {} -> {}", m.from, m.to);
                 }
             }
         }
@@ -392,7 +408,7 @@ fn run(raw: &[String]) -> Result<ExitCode, String> {
                     path_map,
                 })
             })?;
-            println!("added reference '{name}'");
+            say!("added reference '{name}'");
         }
         "remove" => {
             let name = a.arg(1, "index or group name")?;
@@ -407,7 +423,7 @@ fn run(raw: &[String]) -> Result<ExitCode, String> {
                 }
                 Ok(format!("removed group '{name}'"))
             })?;
-            println!("{what}");
+            say!("{what}");
         }
         "delete" => {
             let name = a.arg(1, "index name")?;
@@ -422,7 +438,7 @@ fn run(raw: &[String]) -> Result<ExitCode, String> {
                 r.remove(name);
                 Ok(())
             })?;
-            println!("deleted index '{name}'");
+            say!("deleted index '{name}'");
         }
         "group" => {
             let name = a.arg(1, "group name")?.to_string();
@@ -444,7 +460,7 @@ fn run(raw: &[String]) -> Result<ExitCode, String> {
                 });
                 Ok(())
             })?;
-            println!("saved group '{name}'");
+            say!("saved group '{name}'");
         }
         "search" => return search(&reg, &a),
         "watch" => {
@@ -465,24 +481,26 @@ fn run(raw: &[String]) -> Result<ExitCode, String> {
                 move |change| {
                     let _ = tx.send(change);
                 },
-                |err| eprintln!("wedjat-idx: watcher: {err}"),
+                |err| warn!("wedjat-idx: watcher: {err}"),
             )?;
             let s = update(&mut ix, UpdateMode::Incremental)?;
             print_summary(&e.name, &s);
-            println!("watching {} folder(s); press Ctrl+C to stop", roots.len());
+            say!("watching {} folder(s); press Ctrl+C to stop", roots.len());
             for change in rx {
                 match change {
                     Change::Paths(paths) => match ix.update_paths(&paths) {
                         Ok(s) if s.added + s.updated + s.removed == 0 => {}
-                        Ok(s) => println!(
+                        Ok(s) => say!(
                             "{} added, {} updated, {} removed",
-                            s.added, s.updated, s.removed
+                            s.added,
+                            s.updated,
+                            s.removed
                         ),
-                        Err(err) => eprintln!("wedjat-idx: {err}"),
+                        Err(err) => warn!("wedjat-idx: {err}"),
                     },
                     Change::Everything => match update(&mut ix, UpdateMode::Incremental) {
                         Ok(s) => print_summary(&e.name, &s),
-                        Err(err) => eprintln!("wedjat-idx: {err}"),
+                        Err(err) => warn!("wedjat-idx: {err}"),
                     },
                 }
             }
@@ -501,7 +519,7 @@ fn search(reg: &Registry, a: &Args) -> Result<ExitCode, String> {
             let ix = WedjatIndex::open(&e.dir)?;
             for h in ix.quick_search(&text, 50)? {
                 any = true;
-                println!("{}", PathMap::apply(&e.path_map, &h.path).display());
+                say!("{}", PathMap::apply(&e.path_map, &h.path).display());
             }
         }
         return Ok(if any {
@@ -542,18 +560,18 @@ fn search(reg: &Registry, a: &Args) -> Result<ExitCode, String> {
         match event {
             SearchEvent::Found(hit) => {
                 found += 1;
-                println!("{}", hit.path.display());
+                say!("{}", hit.path.display());
                 if lines {
                     for l in &hit.lines {
-                        println!("{:>8}: {}", l.number, l.text);
+                        say!("{:>8}: {}", l.number, l.text);
                     }
                 }
             }
             SearchEvent::Message(m) => {
                 if m.level != MessageLevel::Info {
                     match &m.path {
-                        Some(p) => eprintln!("wedjat-idx: {}: {}", p.display(), m.text),
-                        None => eprintln!("wedjat-idx: {}", m.text),
+                        Some(p) => warn!("wedjat-idx: {}: {}", p.display(), m.text),
+                        None => warn!("wedjat-idx: {}", m.text),
                     }
                 }
                 failed |= m.level == MessageLevel::Error && m.path.is_none();
@@ -592,7 +610,7 @@ fn update(ix: &mut WedjatIndex, mode: UpdateMode) -> Result<UpdateSummary, Strin
 }
 
 fn print_summary(name: &str, s: &UpdateSummary) {
-    println!(
+    say!(
         "{name}: {} added, {} updated, {} removed, {} unchanged{}{} in {:.1} s",
         s.added,
         s.updated,
@@ -603,7 +621,7 @@ fn print_summary(name: &str, s: &UpdateSummary) {
         s.elapsed.as_secs_f64()
     );
     if !s.errors.is_empty() {
-        println!(
+        say!(
             "{} problem(s); first: {}: {}",
             s.errors.len(),
             s.errors[0].0.display(),

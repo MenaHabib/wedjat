@@ -578,7 +578,7 @@ pub fn manager_window(ctx: &egui::Context, m: &mut ManagerUi, svc: &mut IndexSer
 fn manager_body(ui: &mut Ui, m: &mut ManagerUi, svc: &mut IndexService) {
     ui.horizontal(|ui| {
         if ui
-            .add(crate::theme::primary_button("＋ New index"))
+            .add(crate::theme::primary_button("➕ New index"))
             .clicked()
         {
             m.editor = Some(Editor {
@@ -826,14 +826,14 @@ fn editor_window(ctx: &egui::Context, m: &mut ManagerUi, svc: &mut IndexService)
         .collapsible(false)
         .resizable(false)
         .open(&mut open)
-        .show(ctx, |ui| {
+        .show(ctx, |ui| crate::widgets::scrolled(ui, |ui| {
             egui::Grid::new("index_editor").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
                 ui.label("Name");
-                ui.add_enabled(ed.original.is_none(), egui::TextEdit::singleline(&mut ed.name));
+                ui.add_enabled(ed.original.is_none(), crate::widgets::field(&mut ed.name).desired_width(260.0));
                 ui.end_row();
                 ui.label("Folders");
                 ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut ed.def.locations).desired_width(260.0).hint_text("folders separated by ;"));
+                    ui.add(crate::widgets::field(&mut ed.def.locations).desired_width(260.0).hint_text("folders separated by ;"));
                     if ui.button("Add…").clicked()
                         && let Some(d) = rfd::FileDialog::new().pick_folder()
                     {
@@ -847,9 +847,9 @@ fn editor_window(ctx: &egui::Context, m: &mut ManagerUi, svc: &mut IndexService)
                 });
                 ui.end_row();
                 ui.label("File names");
-                ui.add(egui::TextEdit::singleline(&mut ed.def.file_names).desired_width(260.0).hint_text("all files, or e.g. *.pdf;*.docx"));
+                ui.add(crate::widgets::field(&mut ed.def.file_names).desired_width(260.0).hint_text("all files, or e.g. *.pdf;*.docx"));
                 ui.end_row();
-                ui.label("Contents");
+                crate::widgets::row_label(ui, "Contents");
                 ui.vertical(|ui| {
                     ui.checkbox(&mut ed.def.content, "Index the words in files");
                     ui.add_enabled(
@@ -866,7 +866,7 @@ fn editor_window(ctx: &egui::Context, m: &mut ManagerUi, svc: &mut IndexService)
                             ui.label("OCR languages");
                             let mut langs = ed.def.documents.ocr.languages.join("+");
                             if ui
-                                .add(egui::TextEdit::singleline(&mut langs).hint_text("e.g. eng+deu").desired_width(120.0))
+                                .add(crate::widgets::field(&mut langs).hint_text("e.g. eng+deu").desired_width(120.0))
                                 .changed()
                             {
                                 ed.def.documents.ocr.languages = langs
@@ -884,7 +884,7 @@ fn editor_window(ctx: &egui::Context, m: &mut ManagerUi, svc: &mut IndexService)
                     });
                 });
                 ui.end_row();
-                ui.label("Keep up to date");
+                crate::widgets::row_label(ui, "Keep up to date");
                 ui.vertical(|ui| {
                     ui.checkbox(&mut ed.def.watch, "Watch for changes while Wedjat is open");
                     ui.horizontal(|ui| {
@@ -905,7 +905,7 @@ fn editor_window(ctx: &egui::Context, m: &mut ManagerUi, svc: &mut IndexService)
                         let hint = Registry::default_index_dir(if ed.name.is_empty() { "NAME" } else { &ed.name })
                             .display()
                             .to_string();
-                        ui.add(egui::TextEdit::singleline(&mut ed.dir).desired_width(260.0).hint_text(hint));
+                        ui.add(crate::widgets::field(&mut ed.dir).desired_width(260.0).hint_text(hint));
                         if ui.button("Browse…").clicked()
                             && let Some(d) = rfd::FileDialog::new().pick_folder()
                         {
@@ -920,7 +920,7 @@ fn editor_window(ctx: &egui::Context, m: &mut ManagerUi, svc: &mut IndexService)
                 save = ui.add_enabled(ready, crate::theme::primary_button("Save")).clicked();
                 cancel = ui.button("Cancel").clicked();
             });
-        });
+        }));
     if save {
         ed.def.name = ed.name.trim().to_string();
         ed.def.max_file_bytes = ed.max_mb * 1024 * 1024;
@@ -998,7 +998,7 @@ fn reference_window(ctx: &egui::Context, m: &mut ManagerUi, svc: &mut IndexServi
                 ui.end_row();
                 ui.label("Index folder");
                 ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut r.dir).desired_width(240.0));
+                    ui.add(crate::widgets::field(&mut r.dir).desired_width(240.0));
                     if ui.button("Browse…").clicked()
                         && let Some(d) = rfd::FileDialog::new().pick_folder()
                     {
@@ -1184,7 +1184,7 @@ pub fn quick_window(
                 q.index = choices.first().cloned().unwrap_or_default();
             }
             if choices.is_empty() {
-                ui.label(RichText::new("Create an index first (Tools → Indexes…).").weak());
+                ui.label(RichText::new("Create an index first (Tools ➡ Indexes…).").weak());
                 return;
             }
             ui.horizontal(|ui| {
@@ -1196,7 +1196,7 @@ pub fn quick_window(
                         }
                     });
                 let resp = ui.add(
-                    egui::TextEdit::singleline(&mut q.text)
+                    crate::widgets::field(&mut q.text)
                         .hint_text("Type to search names and contents")
                         .desired_width(f32::INFINITY),
                 );
@@ -1256,7 +1256,8 @@ pub fn quick_window(
                             .unwrap_or_default();
                         let resp = ui
                             .horizontal(|ui| {
-                                ui.label(crate::theme::file_icon(&name, h.is_dir));
+                                let icon = crate::theme::file_icon(&name, h.is_dir);
+                                crate::theme::icon(ui, icon);
                                 ui.label(RichText::new(&name).strong());
                                 ui.label(
                                     RichText::new(

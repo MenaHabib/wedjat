@@ -37,7 +37,8 @@ mod imp {
 
     fn classes() -> Result<RegKey, String> {
         RegKey::predef(HKEY_CURRENT_USER)
-            .open_subkey_with_flags("Software\\Classes", winreg::enums::KEY_ALL_ACCESS)
+            .create_subkey("Software\\Classes")
+            .map(|(key, _)| key)
             .map_err(|e| e.to_string())
     }
 
@@ -100,24 +101,146 @@ mod imp {
 
 #[cfg(target_os = "macos")]
 mod imp {
+    use super::{MENU_LABEL, exe};
+    use std::path::PathBuf;
+
+    /// A quick action of Finder is a folder with two property lists.
+    fn action() -> Result<PathBuf, String> {
+        let services = dirs::home_dir()
+            .ok_or("the home folder is unknown")?
+            .join("Library")
+            .join("Services");
+        Ok(services.join(format!("{MENU_LABEL}.workflow")))
+    }
+
+    fn refresh() {
+        let _ = std::process::Command::new("/System/Library/CoreServices/pbs")
+            .arg("-update")
+            .status();
+    }
+
     pub fn install() -> Result<String, String> {
-        Err(
-            "On macOS the Finder menu and file types come with the Wedjat application bundle."
-                .into(),
-        )
+        let program = exe()?.display().to_string();
+        let script = format!("exec '{}' \"$@\"", program.replace('\'', "'\\''"));
+        let contents = action()?.join("Contents");
+        std::fs::create_dir_all(&contents).map_err(|e| format!("{}: {e}", contents.display()))?;
+        for (name, text) in [
+            ("Info.plist", INFO.replace("@LABEL@", MENU_LABEL)),
+            (
+                "document.wflow",
+                WORKFLOW.replace("@SCRIPT@", &xml(&script)),
+            ),
+        ] {
+            let path = contents.join(name);
+            std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+        refresh();
+        Ok("Added “Search with Wedjat” to Finder's quick actions for folders.".into())
     }
+
     pub fn uninstall() -> Result<String, String> {
-        Err("On macOS, remove the Wedjat application to remove its Finder entries.".into())
+        let action = action()?;
+        if action.exists() {
+            std::fs::remove_dir_all(&action).map_err(|e| format!("{}: {e}", action.display()))?;
+        }
+        refresh();
+        Ok("Removed Wedjat from Finder's quick actions.".into())
     }
+
     pub fn installed() -> bool {
-        false
+        action().is_ok_and(|a| a.exists())
     }
+
+    fn xml(text: &str) -> String {
+        text.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    }
+
+    const INFO: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSServices</key>
+  <array>
+    <dict>
+      <key>NSMenuItem</key>
+      <dict><key>default</key><string>@LABEL@</string></dict>
+      <key>NSMessage</key>
+      <string>runWorkflowAsService</string>
+      <key>NSRequiredContext</key>
+      <dict><key>NSApplicationIdentifier</key><string>com.apple.finder</string></dict>
+      <key>NSSendFileTypes</key>
+      <array><string>public.folder</string></array>
+    </dict>
+  </array>
+</dict>
+</plist>
+"#;
+
+    /// One step: a shell script that gets the folders as arguments.
+    const WORKFLOW: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>AMApplicationVersion</key><string>2.10</string>
+  <key>AMDocumentVersion</key><string>2</string>
+  <key>actions</key>
+  <array>
+    <dict>
+      <key>action</key>
+      <dict>
+        <key>ActionBundlePath</key><string>/System/Library/Automator/Run Shell Script.action</string>
+        <key>ActionName</key><string>Run Shell Script</string>
+        <key>ActionParameters</key>
+        <dict>
+          <key>COMMAND_STRING</key><string>@SCRIPT@</string>
+          <key>CheckedForUserDefaultShell</key><true/>
+          <key>inputMethod</key><integer>1</integer>
+          <key>shell</key><string>/bin/sh</string>
+          <key>source</key><string></string>
+        </dict>
+        <key>BundleIdentifier</key><string>com.apple.RunShellScript</string>
+        <key>Class Name</key><string>RunShellScriptAction</string>
+        <key>AMAccepts</key>
+        <dict>
+          <key>Container</key><string>List</string>
+          <key>Optional</key><true/>
+          <key>Types</key><array><string>com.apple.cocoa.string</string></array>
+        </dict>
+        <key>AMProvides</key>
+        <dict>
+          <key>Container</key><string>List</string>
+          <key>Types</key><array><string>com.apple.cocoa.string</string></array>
+        </dict>
+      </dict>
+    </dict>
+  </array>
+  <key>connectors</key><dict/>
+  <key>workflowMetaData</key>
+  <dict>
+    <key>serviceInputTypeIdentifier</key><string>com.apple.Automator.fileSystemObject.folder</string>
+    <key>serviceApplicationBundleID</key><string>com.apple.finder</string>
+    <key>serviceOutputTypeIdentifier</key><string>com.apple.Automator.nothing</string>
+    <key>workflowTypeIdentifier</key><string>com.apple.Automator.servicesMenu</string>
+  </dict>
+</dict>
+</plist>
+"#;
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
 mod imp {
     use super::{MENU_LABEL, exe};
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
+
+    const MIME_TYPES: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-wedjat-search"><comment>Wedjat saved search</comment><icon name="wedjat"/><glob pattern="*.wedjat-search"/></mime-type>
+  <mime-type type="application/x-wedjat-tab"><comment>Wedjat saved tab</comment><icon name="wedjat"/><glob pattern="*.wedjat-tab"/></mime-type>
+  <mime-type type="application/x-wedjat-workspace"><comment>Wedjat workspace</comment><icon name="wedjat"/><glob pattern="*.wedjat-workspace"/></mime-type>
+</mime-info>
+"#;
 
     fn data_home() -> PathBuf {
         std::env::var_os("XDG_DATA_HOME")
@@ -126,38 +249,28 @@ mod imp {
             .unwrap_or_else(std::env::temp_dir)
     }
 
-    fn files() -> Vec<PathBuf> {
-        let d = data_home();
-        vec![
-            d.join("applications").join("wedjat.desktop"),
-            d.join("mime").join("packages").join("wedjat.xml"),
-            d.join("kio")
-                .join("servicemenus")
-                .join("wedjat-search.desktop"),
-            d.join("nemo")
-                .join("actions")
-                .join("wedjat-search.nemo_action"),
-            d.join("nautilus").join("scripts").join(MENU_LABEL),
-        ]
+    /// The per-user script of the file manager Files; it has no folder for all users.
+    fn files_script() -> PathBuf {
+        PathBuf::from("nautilus").join("scripts").join(MENU_LABEL)
     }
 
-    /// The application icon, in the sizes that menus and file managers use.
-    fn icons() -> impl Iterator<Item = (usize, PathBuf)> {
-        let d = data_home().join("icons").join("hicolor");
-        [16, 24, 32, 48, 64, 128, 256].into_iter().map(move |s| {
-            let folder = d.join(format!("{s}x{s}")).join("apps");
-            (s, folder.join("wedjat.png"))
-        })
+    /// A file to install: its place below the data folder, its contents, and whether it is a
+    /// program.
+    struct Entry {
+        place: PathBuf,
+        contents: Vec<u8>,
+        executable: bool,
     }
 
-    fn write(path: &PathBuf, text: impl AsRef<[u8]>, executable: bool) -> Result<(), String> {
+    fn write(root: &Path, e: &Entry) -> Result<(), String> {
+        let path = root.join(&e.place);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
-        std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))?;
-        if executable {
+        std::fs::write(&path, &e.contents).map_err(|e| format!("{}: {e}", path.display()))?;
+        if e.executable {
             use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755));
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755));
         }
         Ok(())
     }
@@ -196,53 +309,45 @@ mod imp {
             .status();
     }
 
-    pub fn install() -> Result<String, String> {
-        let program = exe()?.display().to_string();
+    /// Everything there is to install for the program with this path (or name, when it is in the
+    /// search path).
+    fn entries(program: &str) -> Result<Vec<Entry>, String> {
         if program.chars().any(char::is_control) {
             return Err("the path of the Wedjat program contains control characters".into());
         }
-        let exe = exec_word(&program);
-        for (size, path) in icons() {
-            let pixels = crate::icon::tile(crate::icon::Tile::Night, size);
-            write(&path, crate::icon::png(&pixels, size)?, false)?;
-        }
-        let f = files();
-        write(
-            &f[0],
-            format!(
-                "[Desktop Entry]\nType=Application\nName=Wedjat\nComment=Find files by name and content\nExec={exe} --open %f\nIcon=wedjat\nStartupWMClass=Wedjat\nTerminal=false\nCategories=Utility;FileTools;\nMimeType=application/x-wedjat-search;application/x-wedjat-tab;application/x-wedjat-workspace;\n"
+        let exe = exec_word(program);
+        let text = |place: &str, contents: String, executable| Entry {
+            place: PathBuf::from(place),
+            contents: contents.into_bytes(),
+            executable,
+        };
+        let mut all = vec![
+            text(
+                "applications/wedjat.desktop",
+                format!(
+                    "[Desktop Entry]\nType=Application\nName=Wedjat\nComment=Find files by name and content\nExec={exe} --open %f\nIcon=wedjat\nStartupWMClass=Wedjat\nTerminal=false\nCategories=Utility;FileTools;\nMimeType=application/x-wedjat-search;application/x-wedjat-tab;application/x-wedjat-workspace;\n"
+                ),
+                false,
             ),
-            false,
-        )?;
-        write(
-            &f[1],
-            r#"<?xml version="1.0" encoding="UTF-8"?>
-<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
-  <mime-type type="application/x-wedjat-search"><comment>Wedjat saved search</comment><icon name="wedjat"/><glob pattern="*.wedjat-search"/></mime-type>
-  <mime-type type="application/x-wedjat-tab"><comment>Wedjat saved tab</comment><icon name="wedjat"/><glob pattern="*.wedjat-tab"/></mime-type>
-  <mime-type type="application/x-wedjat-workspace"><comment>Wedjat workspace</comment><icon name="wedjat"/><glob pattern="*.wedjat-workspace"/></mime-type>
-</mime-info>
-"#,
-            false,
-        )?;
-        write(
-            &f[2],
-            format!(
-                "[Desktop Entry]\nType=Service\nMimeType=inode/directory;\nActions=wedjatSearch;\n\n[Desktop Action wedjatSearch]\nName={MENU_LABEL}\nIcon=wedjat\nExec={exe} %f\n"
+            text("mime/packages/wedjat.xml", MIME_TYPES.into(), false),
+            text(
+                "kio/servicemenus/wedjat-search.desktop",
+                format!(
+                    "[Desktop Entry]\nType=Service\nMimeType=inode/directory;\nActions=wedjatSearch;\n\n[Desktop Action wedjatSearch]\nName={MENU_LABEL}\nIcon=wedjat\nExec={exe} %f\n"
+                ),
+                true,
             ),
-            true,
-        )?;
-        write(
-            &f[3],
-            format!(
-                "[Nemo Action]\nName={MENU_LABEL}\nComment=Search this folder with Wedjat\nExec={exe} %F\nIcon-Name=wedjat\nSelection=any\nExtensions=dir;\n"
+            text(
+                "nemo/actions/wedjat-search.nemo_action",
+                format!(
+                    "[Nemo Action]\nName={MENU_LABEL}\nComment=Search this folder with Wedjat\nExec={exe} %F\nIcon-Name=wedjat\nSelection=any\nExtensions=dir;\n"
+                ),
+                false,
             ),
-            false,
-        )?;
-        write(
-            &f[4],
-            format!(
-                "#!/bin/sh
+            Entry {
+                place: files_script(),
+                contents: format!(
+                    "#!/bin/sh
 # Search the selected folders (or the current one) with Wedjat.
 set --
 while IFS= read -r p; do
@@ -253,24 +358,50 @@ WEDJAT_END
 if [ $# -eq 0 ]; then set -- \"$PWD\"; fi
 exec {} \"$@\"
 ",
-                shell_word(&program)
-            ),
-            true,
-        )?;
+                    shell_word(program)
+                )
+                .into_bytes(),
+                executable: true,
+            },
+        ];
+        for size in [16, 24, 32, 48, 64, 128, 256] {
+            let pixels = crate::icon::tile(crate::icon::Tile::Night, size);
+            all.push(Entry {
+                place: PathBuf::from(format!("icons/hicolor/{size}x{size}/apps/wedjat.png")),
+                contents: crate::icon::png(&pixels, size)?,
+                executable: false,
+            });
+        }
+        Ok(all)
+    }
+
+    pub fn install() -> Result<String, String> {
+        for e in entries(&exe()?.display().to_string())? {
+            write(&data_home(), &e)?;
+        }
         refresh();
         Ok("Added “Search with Wedjat” to the folder menus of Files (Scripts), Dolphin and Nemo, and file types for saved searches.".into())
     }
 
+    /// Writes the same files for a package that installs Wedjat for all users; `share` is the
+    /// package's `/usr/share`.
+    pub fn write_package(share: &Path) -> Result<(), String> {
+        entries("wedjat")?
+            .iter()
+            .filter(|e| e.place != files_script())
+            .try_for_each(|e| write(share, e))
+    }
+
     pub fn uninstall() -> Result<String, String> {
-        for f in files().into_iter().chain(icons().map(|(_, p)| p)) {
-            let _ = std::fs::remove_file(f);
+        for e in entries("wedjat")? {
+            let _ = std::fs::remove_file(data_home().join(e.place));
         }
         refresh();
         Ok("Removed Wedjat from the file manager menus and file types.".into())
     }
 
     pub fn installed() -> bool {
-        files()[0].exists()
+        data_home().join("applications/wedjat.desktop").exists()
     }
 }
 
@@ -282,6 +413,12 @@ pub fn install() -> Result<String, String> {
 /// Removes them.
 pub fn uninstall() -> Result<String, String> {
     imp::uninstall()
+}
+
+/// Writes the files that a Linux package installs besides the programs.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn write_package(share: &std::path::Path) -> Result<(), String> {
+    imp::write_package(share)
 }
 
 /// Whether they are installed.

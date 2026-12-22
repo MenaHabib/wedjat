@@ -19,6 +19,14 @@ pub const MAX_VIEW_BYTES: u64 = 64 * 1024 * 1024;
 
 pub type Spans = Vec<(usize, usize)>;
 
+/// How file contents are shown.
+#[derive(Debug, Clone, Copy)]
+pub struct Showing {
+    /// Colour source code.
+    pub syntax: bool,
+    pub tab_width: usize,
+}
+
 /// A loaded file.
 pub struct ViewText {
     pub lines: Vec<String>,
@@ -28,6 +36,43 @@ pub struct ViewText {
     pub primary: HashMap<usize, Vec<(usize, usize, u8)>>,
     /// Source-code colours per line (empty when off or not source code).
     pub syntax: Vec<Vec<crate::syntax::Span>>,
+}
+
+impl ViewText {
+    /// Replaces tab characters with spaces up to the next tab stop.
+    fn expand_tabs(&mut self, width: usize) {
+        for (i, line) in self.lines.iter_mut().enumerate() {
+            if !line.contains('\t') {
+                continue;
+            }
+            let mut out = String::with_capacity(line.len() + 16);
+            // How much longer the text is after each tab: (place in the old text, longer by).
+            let mut moved: Vec<(usize, usize)> = Vec::new();
+            let mut column = 0;
+            for (at, c) in line.char_indices() {
+                if c == '\t' {
+                    let n = width - column % width;
+                    out.extend(std::iter::repeat_n(' ', n));
+                    column += n;
+                    moved.push((at + 1, out.len() - at - 1));
+                } else {
+                    out.push(c);
+                    column += 1;
+                }
+            }
+            let place = |old: usize| {
+                let n = moved.partition_point(|m| m.0 <= old);
+                old + n.checked_sub(1).map_or(0, |n| moved[n].1)
+            };
+            for (from, to, _) in self.primary.get_mut(&i).into_iter().flatten() {
+                (*from, *to) = (place(*from), place(*to));
+            }
+            for span in self.syntax.get_mut(i).into_iter().flatten() {
+                (span.0, span.1) = (place(span.0), place(span.1));
+            }
+            *line = out;
+        }
+    }
 }
 
 /// Files larger than this are shown without source-code colours.
@@ -91,7 +136,7 @@ impl Viewer {
         highlighter: Option<&Highlighter>,
         docs: &DocumentOptions,
         containers: &ContainerOptions,
-        syntax: bool,
+        showing: Showing,
     ) -> Self {
         let content = (|| {
             let size = match source {
@@ -119,17 +164,19 @@ impl Viewer {
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
             let syntax = match crate::syntax::lang_for(&name) {
-                Some(lang) if syntax && text.len() <= MAX_SYNTAX_BYTES => {
+                Some(lang) if showing.syntax && text.len() <= MAX_SYNTAX_BYTES => {
                     crate::syntax::colour(&lines, lang, 4000)
                 }
                 _ => Vec::new(),
             };
-            Ok(ViewText {
+            let mut text = ViewText {
                 lines,
                 encoding,
                 primary,
                 syntax,
-            })
+            };
+            text.expand_tabs(showing.tab_width.max(1));
+            Ok(text)
         })();
         let mut v = Viewer {
             content,
@@ -248,7 +295,10 @@ mod tests {
             None,
             &DocumentOptions::default(),
             &ContainerOptions::default(),
-            false,
+            Showing {
+                syntax: false,
+                tab_width: 4,
+            },
         );
         assert_eq!(
             v.content.as_ref().unwrap().lines,
@@ -266,5 +316,23 @@ mod tests {
         v.previous_match();
         assert_eq!(v.scroll_to, Some(2));
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn tabs_reach_to_the_next_stop() {
+        let mut t = ViewText {
+            lines: vec!["a\tbé\tcd".into()],
+            encoding: String::new(),
+            // The "bé" and the "d".
+            primary: HashMap::from([(0, vec![(2, 5, 0), (7, 8, 0)])]),
+            syntax: Vec::new(),
+        };
+        t.expand_tabs(4);
+        assert_eq!(t.lines[0], "a   bé  cd");
+        let found: Vec<&str> = t.primary[&0]
+            .iter()
+            .map(|&(from, to, _)| &t.lines[0][from..to])
+            .collect();
+        assert_eq!(found, ["bé", "d"]);
     }
 }

@@ -96,7 +96,7 @@ pub fn window(
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.add(
-                        egui::TextEdit::singleline(&mut state.filter)
+                        crate::widgets::field(&mut state.filter)
                             .hint_text("Filter by name, description or tag")
                             .desired_width(f32::INFINITY),
                     );
@@ -233,9 +233,7 @@ pub fn window(
                     ui.text_edit_multiline(&mut draft.description);
                     ui.end_row();
                     ui.label("Tags");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut draft.tags).hint_text("comma-separated"),
-                    );
+                    ui.add(crate::widgets::field(&mut draft.tags).hint_text("comma-separated"));
                     ui.end_row();
                 });
                 ui.horizontal(|ui| {

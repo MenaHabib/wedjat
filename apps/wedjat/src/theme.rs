@@ -28,6 +28,18 @@ pub fn accent() -> Accent {
         .unwrap_or_default()
 }
 
+/// The accent colour for writing and drawing on the background; darker on a light one.
+pub fn accent_ink(ui: &egui::Ui) -> Color32 {
+    let color = accent().color();
+    if ui.visuals().dark_mode {
+        color
+    } else {
+        let [r, g, b, _] = color.to_array();
+        let darker = |c: u8| (u16::from(c) * 7 / 10) as u8;
+        Color32::from_rgb(darker(r), darker(g), darker(b))
+    }
+}
+
 pub fn install(ctx: &egui::Context, accent: Accent) {
     let index = Accent::ALL.iter().position(|a| *a == accent).unwrap_or(0);
     ACCENT.store(
@@ -47,6 +59,9 @@ pub fn install(ctx: &egui::Context, accent: Accent) {
     ctx.set_visuals_of(Theme::Light, l);
 }
 
+/// Height of buttons, fields and lists, so that they line up beside each other.
+pub const CONTROL: f32 = 28.0;
+
 fn common(s: &mut Style) {
     s.text_styles = [
         (TextStyle::Heading, FontId::proportional(19.0)),
@@ -58,7 +73,7 @@ fn common(s: &mut Style) {
     .into();
     s.spacing.item_spacing = Vec2::new(8.0, 6.0);
     s.spacing.button_padding = Vec2::new(10.0, 4.0);
-    s.spacing.interact_size.y = 26.0;
+    s.spacing.interact_size.y = CONTROL;
     s.spacing.window_margin = Margin::same(14);
     s.spacing.menu_margin = Margin::same(6);
 }
@@ -101,6 +116,8 @@ fn dark() -> Visuals {
 
 fn light() -> Visuals {
     let mut v = Visuals::light();
+    // Fields are white by default, and then can't be seen on white.
+    v.text_edit_bg_color = Some(Color32::from_rgb(238, 241, 246));
     v.panel_fill = Color32::from_rgb(246, 247, 249);
     v.window_fill = Color32::WHITE;
     v.extreme_bg_color = Color32::WHITE;
@@ -127,7 +144,20 @@ pub fn primary_button(text: &str) -> egui::Button<'static> {
             .color(a.on_color()),
     )
     .fill(a.color())
-    .min_size(Vec2::new(116.0, 34.0))
+    .min_size(Vec2::new(116.0, CONTROL))
+}
+
+/// Shows a symbol in a place of fixed width, so that what follows lines up from row to row.
+pub fn icon(ui: &mut egui::Ui, symbol: &str) {
+    let size = Vec2::new(18.0, ui.text_style_height(&TextStyle::Body));
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        symbol,
+        FontId::proportional(14.0),
+        ui.visuals().text_color(),
+    );
 }
 
 /// A small rounded badge, e.g. a match count.
@@ -175,5 +205,29 @@ pub fn file_icon(name: &str, is_dir: bool) -> &'static str {
         | "php" | "swift" | "kt" | "sh" | "ps1" | "toml" | "yaml" | "yml" | "json" | "xml"
         | "html" | "css" => "🖹",
         _ => "📄",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Symbols must not depend on the fonts of the computer.
+    #[test]
+    fn every_symbol_is_built_in() {
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
+        output.textures_delta.clear();
+        let sources = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut missing = std::collections::BTreeSet::new();
+        for file in std::fs::read_dir(sources).unwrap() {
+            let text = std::fs::read_to_string(file.unwrap().path()).unwrap();
+            let code = text.split("#[cfg(test)]").next().unwrap_or_default();
+            for c in code.chars().filter(|c| u32::from(*c) > 0x2000) {
+                let font = egui::FontId::proportional(14.0);
+                if !ctx.fonts_mut(|f| f.has_glyph(&font, c)) {
+                    missing.insert(c);
+                }
+            }
+        }
+        assert!(missing.is_empty(), "{missing:?}");
     }
 }

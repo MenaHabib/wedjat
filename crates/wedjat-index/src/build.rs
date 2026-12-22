@@ -788,7 +788,7 @@ impl WedjatIndex {
                 } else if too_large || e.problem.is_some() || e.text.is_none() {
                     STATE_UNREAD
                 } else {
-                    text_state(e.text.as_deref().unwrap_or(""))
+                    text_state(Path::new(&e.name), e.text.as_deref().unwrap_or(""))
                 };
                 if let Some(p) = &e.problem {
                     unread += 1;
@@ -833,7 +833,7 @@ impl WedjatIndex {
         }
         match file_text(&hit.path, &t.reader) {
             Ok(Some(text)) => {
-                let state = text_state(&text);
+                let state = text_state(&hit.path, &text);
                 (Some(text), state, fault)
             }
             Ok(None) => (None, STATE_BINARY, fault),
@@ -845,8 +845,14 @@ impl WedjatIndex {
 /// The index drops words longer than this; a file with one is not completely in the index.
 const LONGEST_WORD: usize = tantivy::tokenizer::MAX_TOKEN_LEN;
 
-fn text_state(text: &str) -> u64 {
-    if text.len() > LONGEST_WORD
+fn text_state(path: &Path, text: &str) -> u64 {
+    // A picture without words in its metadata is like any other binary file.
+    if text.trim().is_empty()
+        && wedjat_core::DocumentFormat::for_path(path)
+            == Some(wedjat_core::DocumentFormat::ImageMetadata)
+    {
+        STATE_BINARY
+    } else if text.len() > LONGEST_WORD
         && text
             .split(|c: char| !c.is_alphanumeric())
             .any(|w| w.len() > LONGEST_WORD / 2)

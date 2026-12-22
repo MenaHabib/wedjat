@@ -21,6 +21,7 @@ mod form;
 mod format;
 mod history;
 mod icon;
+mod pages;
 mod platform;
 mod saved;
 mod settings;
@@ -122,6 +123,19 @@ fn main() -> eframe::Result {
             }
             return Ok(());
         }
+    }
+    // Used for building Linux packages (see packaging/linux).
+    #[cfg(not(any(windows, target_os = "macos")))]
+    if let Some(i) = args.iter().position(|a| a == "--write-package-files") {
+        let Some(share) = args.get(i + 1) else {
+            eprintln!("wedjat: --write-package-files needs a folder");
+            std::process::exit(2);
+        };
+        if let Err(e) = shell::write_package(std::path::Path::new(share)) {
+            eprintln!("wedjat: {e}");
+            std::process::exit(1);
+        }
+        return Ok(());
     }
     if single::enabled() && single::hand_off(&args) {
         return Ok(());

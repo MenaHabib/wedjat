@@ -6108,6 +6108,7 @@ dependencies = [
 name = "wedjat"
 version = "0.1.0"
 dependencies = [
+ "arboard",
  "dirs",
  "eframe",
  "egui",
@@ -6124,12 +6125,15 @@ dependencies = [
  "tempfile",
  "wedjat-core",
  "wedjat-expr",
+ "wedjat-extract",
  "wedjat-index",
  "wedjat-match",
  "wedjat-mtp",
  "wedjat-ocr",
+ "wedjat-pdf",
  "wedjat-report",
  "wedjat-script",
+ "wedjat-walk",
  "windows-sys 0.61.2",
  "winreg",
 ]
@@ -6220,6 +6224,7 @@ dependencies = [
  "mobi",
  "onenote_parser",
  "quick-xml 0.43.0",
+ "tempfile",
  "typed-path 0.12.4",
  "wedjat-pdf",
  "zip",
@@ -6338,6 +6343,7 @@ version = "0.1.0"
 dependencies = [
  "dirs",
  "ignore",
+ "nix",
  "regex",
  "rustix 1.1.6",
  "serde",

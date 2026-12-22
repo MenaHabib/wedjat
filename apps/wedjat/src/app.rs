@@ -10,6 +10,7 @@
 
 use crate::assistant::{self, Assistant, RegexBuilder, Target};
 use crate::background::{Done, Latest, Task};
+use crate::columns::{self, Column};
 use crate::favourites::{self, Draft, FavAction, Favourite, FavouritesUi};
 use crate::form::CriteriaForm;
 use crate::history::{History, Recent};
@@ -49,6 +50,67 @@ impl PanePlacement {
     }
 }
 
+/// Boxes to choose the columns of the result table with.
+pub fn column_choice(ui: &mut Ui, shown: &mut Vec<Column>) {
+    for col in Column::ALL.into_iter().filter(|c| c.is_offered()) {
+        let mut on = shown.contains(&col);
+        // The name always stays.
+        let name = col == Column::Name;
+        if ui
+            .add_enabled(!name, egui::Checkbox::new(&mut on, col.title()))
+            .changed()
+        {
+            if on {
+                // Where it belongs among the others.
+                let place = shown
+                    .iter()
+                    .position(|c| c.index() > col.index())
+                    .unwrap_or(shown.len());
+                shown.insert(place, col);
+            } else {
+                shown.retain(|c| *c != col);
+            }
+        }
+    }
+    ui.separator();
+    if ui.button("Usual columns").clicked() {
+        *shown = columns::USUAL.to_vec();
+        ui.close();
+    }
+}
+
+/// Text selected with the mouse, on its way to a new search instead of the clipboard.
+#[derive(Default)]
+struct Selection {
+    wanted: bool,
+    given: Option<String>,
+}
+
+struct SelectionTaker(std::sync::Arc<std::sync::Mutex<Selection>>);
+
+impl egui::Plugin for SelectionTaker {
+    fn debug_name(&self) -> &'static str {
+        "selection taker"
+    }
+
+    fn output_hook(&mut self, ctx: &egui::Context, output: &mut egui::FullOutput) {
+        let Ok(mut s) = self.0.lock() else { return };
+        if !std::mem::take(&mut s.wanted) {
+            return;
+        }
+        let mut given = String::new();
+        output.platform_output.commands.retain(|c| match c {
+            egui::OutputCommand::CopyText(text) => {
+                given.clone_from(text);
+                false
+            }
+            _ => true,
+        });
+        s.given = Some(given);
+        ctx.request_repaint();
+    }
+}
+
 /// An opened file that wants to run programs, until the user has decided.
 struct Asking {
     path: PathBuf,
@@ -81,6 +143,9 @@ pub struct WedjatApp {
     tasks: Vec<Task>,
     export_task: Option<Task>,
     asking: Vec<Asking>,
+    selection: std::sync::Arc<std::sync::Mutex<Selection>>,
+    /// Kept open: on Linux, copied files are gone when their program lets go of them.
+    clipboard: std::sync::Arc<std::sync::Mutex<Option<arboard::Clipboard>>>,
     pub script_check: Latest<(String, String), Result<(), String>>,
     pub indexes: IndexService,
     pub index_ui: ManagerUi,
@@ -147,6 +212,7 @@ const SELECT_ALL: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, K
 const COPY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::C);
 const BACK: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::ArrowLeft);
 const FORWARD: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::ArrowRight);
+const SELECTED_TEXT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::E);
 const FAVOURITE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::D);
 
 impl WedjatApp {
@@ -167,6 +233,8 @@ impl WedjatApp {
         theme::install(&cc.egui_ctx, settings.accent);
         cc.egui_ctx.set_theme(settings.theme.preference());
         egui_extras::install_image_loaders(&cc.egui_ctx);
+        let selection = std::sync::Arc::<std::sync::Mutex<Selection>>::default();
+        cc.egui_ctx.add_plugin(SelectionTaker(selection.clone()));
         let get = |key: &str| cc.storage.and_then(|s| s.get_string(key));
         let history = History {
             names: Recent::load(&get("history.names").unwrap_or_default()),
@@ -215,6 +283,8 @@ impl WedjatApp {
             tasks: Vec::new(),
             export_task: None,
             asking: Vec::new(),
+            selection,
+            clipboard: std::sync::Arc::default(),
             script_check: Latest::default(),
             indexes: IndexService::load(),
             index_ui: ManagerUi::default(),
@@ -330,7 +400,7 @@ impl WedjatApp {
         };
         let containers = tab.containers.clone();
         if self.settings.editor.trim().is_empty() {
-            self.notice = Some("Choose an editor first: Tools → Settings → Editor".into());
+            self.notice = Some("Choose an editor first: Tools ➡ Settings ➡ Editor".into());
             return;
         }
         let editor = self.settings.editor.clone();
@@ -467,6 +537,58 @@ impl WedjatApp {
         };
         tab.start_within(paths);
         self.notice = None;
+    }
+
+    /// Searches for the text selected with the mouse, once it was handed out.
+    fn search_for_selection(&mut self) {
+        let given = match self.selection.lock() {
+            Ok(mut s) => s.given.take(),
+            Err(_) => return,
+        };
+        match given {
+            None => {}
+            // A search looks at one line at a time.
+            Some(text) => match text.lines().map(str::trim).find(|l| !l.is_empty()) {
+                Some(line) => self.new_search_for(line.to_string()),
+                None => {
+                    self.notice =
+                        Some("Select some text in the matches or the viewer first".into());
+                }
+            },
+        }
+    }
+
+    /// Copies the selected files themselves, for pasting in a file manager. Entries of archives
+    /// and mail files are unpacked to a temporary folder first.
+    pub fn copy_files(&mut self) {
+        let tab = &self.tabs[self.active];
+        let (hits, containers) = (tab.selected(), tab.containers.clone());
+        if hits.is_empty() {
+            return;
+        }
+        let clipboard = self.clipboard.clone();
+        self.run_task("Copying", move || {
+            let mut files = Vec::with_capacity(hits.len());
+            for hit in &hits {
+                files.push(match &hit.source {
+                    Some(src) => wedjat_core::extract_virtual_temp(src, &containers)?,
+                    None => std::path::absolute(&hit.path).map_err(|e| e.to_string())?,
+                });
+            }
+            let mut held = clipboard
+                .lock()
+                .map_err(|_| "the clipboard is not available")?;
+            if held.is_none() {
+                *held = Some(arboard::Clipboard::new().map_err(|e| e.to_string())?);
+            }
+            if let Some(c) = held.as_mut() {
+                c.set().file_list(&files).map_err(|e| e.to_string())?;
+            }
+            Ok(Done::say(format!(
+                "Copied {} file(s); paste them in a file manager",
+                files.len()
+            )))
+        });
     }
 
     /// Opens a new tab that searches the same locations for `text` (as plain text).
@@ -646,12 +768,9 @@ impl WedjatApp {
 
     fn menu_bar(&mut self, ui: &mut Ui) {
         egui::MenuBar::new().ui(ui, |ui| {
-            crate::icon::eye(ui, 16.0, theme::accent().color());
-            ui.label(
-                egui::RichText::new("Wedjat")
-                    .strong()
-                    .color(theme::accent().color()),
-            );
+            let ink = theme::accent_ink(ui);
+            crate::icon::eye(ui, 16.0, ink);
+            ui.label(egui::RichText::new("Wedjat").strong().color(ink));
             ui.add_space(8.0);
             ui.menu_button("File", |ui| {
                 if ui
@@ -772,6 +891,19 @@ impl WedjatApp {
                 {
                     self.refine(true);
                 }
+                if ui
+                    .add(
+                        egui::Button::new("Search for selected text")
+                            .shortcut_text(ui.ctx().format_shortcut(&SELECTED_TEXT)),
+                    )
+                    .on_hover_text("Select text in the matches or the viewer, then press the keys")
+                    .clicked()
+                {
+                    self.notice = Some(format!(
+                        "Select text in the matches or the viewer, then press {}",
+                        ui.ctx().format_shortcut(&SELECTED_TEXT)
+                    ));
+                }
                 ui.separator();
                 let (can_back, can_forward) = {
                     let t = &self.tabs[self.active];
@@ -860,6 +992,14 @@ impl WedjatApp {
                 ui.radio_value(&mut self.pane, PanePlacement::Right, "Beside the results");
                 ui.radio_value(&mut self.pane, PanePlacement::Below, "Below the results");
                 ui.radio_value(&mut self.pane, PanePlacement::Hidden, "Hidden");
+                ui.separator();
+                // Stays open, for choosing several.
+                egui::containers::menu::SubMenuButton::new("Columns")
+                    .config(
+                        egui::containers::menu::MenuConfig::new()
+                            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
+                    )
+                    .ui(ui, |ui| column_choice(ui, &mut self.settings.columns));
             });
             ui.menu_button("Help", |ui| {
                 if ui.button("About Wedjat").clicked() {
@@ -900,7 +1040,7 @@ impl WedjatApp {
                 ui.add_space(6.0);
             }
             if ui
-                .add(egui::Button::new("＋").frame(false))
+                .add(egui::Button::new("➕").frame(false))
                 .on_hover_text("New search tab (Ctrl+T)")
                 .clicked()
             {
@@ -1142,6 +1282,7 @@ impl WedjatApp {
                 for tab in &mut self.tabs {
                     tab.forget_viewer();
                     tab.syntax_colouring = self.settings.syntax_colouring;
+                    tab.tab_width = self.settings.tab_width;
                 }
             }
             self.show_settings = open;
@@ -1235,7 +1376,7 @@ impl WedjatApp {
                                 }
                                 Some(Ok(list)) => {
                                     for d in list {
-                                        if ui.button(format!("＋ {}", d.name)).clicked() {
+                                        if ui.button(format!("➕ {}", d.name)).clicked() {
                                             if !text.ends_with('\n') && !text.is_empty() {
                                                 text.push('\n');
                                             }
@@ -1251,8 +1392,29 @@ impl WedjatApp {
                         });
                     }
                     ui.horizontal(|ui| {
-                        apply = ui.button("Apply").clicked();
+                        apply = ui.add(theme::primary_button("Apply")).clicked();
                         cancel = ui.button("Cancel").clicked();
+                        ui.separator();
+                        let list = || rfd::FileDialog::new().add_filter("Location list", &["txt"]);
+                        if ui.button("Load…").clicked()
+                            && let Some(p) = list().pick_file()
+                        {
+                            match std::fs::read_to_string(&p) {
+                                Ok(t) => text = t,
+                                Err(e) => {
+                                    self.notice = Some(format!("⚠ {}: {e}", p.display()));
+                                }
+                            }
+                        }
+                        if ui.button("Save…").clicked()
+                            && let Some(p) = list().set_file_name("locations.txt").save_file()
+                        {
+                            let saved = wedjat_core::paths::write_atomic(&p, text.as_bytes());
+                            self.notice = Some(match saved {
+                                Ok(()) => format!("Saved {}", p.display()),
+                                Err(e) => format!("⚠ {e}"),
+                            });
+                        }
                     });
                 });
             if apply {
@@ -1335,8 +1497,12 @@ impl eframe::App for WedjatApp {
             self.finish(ctx, outcome);
         }
         let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
+        let filters = self.settings.active_filters();
+        crate::widgets::set_content_font(self.settings.content_font);
         for tab in &mut self.tabs {
             tab.syntax_colouring = self.settings.syntax_colouring;
+            tab.tab_width = self.settings.tab_width;
+            tab.global_filters.clone_from(&filters);
             let was_running = tab.is_running();
             tab.poll();
             if was_running && !tab.found_alerted && !tab.results.is_empty() {
@@ -1359,8 +1525,12 @@ impl eframe::App for WedjatApp {
             }
             tab.refresh_view();
             tab.sync_viewer();
-            running |= tab.is_running() || tab.is_loading();
+            tab.sync_pages();
+            running |= tab.is_running()
+                || tab.is_loading()
+                || tab.pages.as_ref().is_some_and(crate::pages::Pages::is_busy);
         }
+        running |= self.tabs[self.active].look_up(&self.settings.columns);
         if running {
             ctx.request_repaint_after(Duration::from_millis(50));
         }
@@ -1369,6 +1539,14 @@ impl eframe::App for WedjatApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.shortcuts(&ctx);
+        self.search_for_selection();
+        if ctx.input_mut(|i| i.consume_shortcut(&SELECTED_TEXT))
+            && let Ok(mut s) = self.selection.lock()
+        {
+            // Selected text is only handed out for copying; `Selection` takes it from there.
+            s.wanted = true;
+            ctx.input_mut(|i| i.events.push(egui::Event::Copy));
+        }
         let bar = egui::Frame::new()
             .fill(ui.visuals().panel_fill)
             .inner_margin(egui::Margin::symmetric(12, 4));

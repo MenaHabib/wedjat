@@ -8,6 +8,7 @@
 
 //! User settings: theme, accent colour, how matches are shown, and history behaviour.
 
+use crate::columns::{self, Column};
 use egui::Color32;
 use serde::{Deserialize, Serialize};
 
@@ -95,6 +96,14 @@ pub struct Settings {
     pub underline_matches: bool,
     /// Colour keywords, strings and comments of source code in the viewer.
     pub syntax_colouring: bool,
+    /// Size of the letters of file contents, in points.
+    pub content_font: f32,
+    /// A tab character reaches to the next multiple of this many letters.
+    pub tab_width: usize,
+    /// The columns of the result table, in order.
+    pub columns: Vec<Column>,
+    /// Location filters for every search, each switched on or off.
+    pub filters: Vec<(bool, String)>,
     /// Recent values kept per field.
     pub history_size: usize,
     pub clear_history_on_exit: bool,
@@ -123,6 +132,10 @@ impl Default for Settings {
             term_colours: true,
             underline_matches: false,
             syntax_colouring: true,
+            content_font: 13.0,
+            tab_width: 4,
+            columns: columns::USUAL.to_vec(),
+            filters: Vec::new(),
             history_size: 20,
             clear_history_on_exit: false,
             restore_last_search: true,
@@ -137,6 +150,15 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// The filters that are switched on.
+    pub fn active_filters(&self) -> Vec<String> {
+        self.filters
+            .iter()
+            .filter(|(on, f)| *on && !f.trim().is_empty())
+            .map(|(_, f)| f.trim().to_string())
+            .collect()
+    }
+
     pub fn look(&self) -> Look {
         Look {
             term_colours: self.term_colours,
@@ -152,7 +174,7 @@ pub fn window(ctx: &egui::Context, open: &mut bool, s: &mut Settings) -> bool {
         .collapsible(false)
         .resizable(false)
         .open(open)
-        .show(ctx, |ui| {
+        .show(ctx, |ui| crate::widgets::scrolled(ui, |ui| {
             egui::Grid::new("settings_grid")
                 .num_columns(2)
                 .spacing([16.0, 10.0])
@@ -167,13 +189,23 @@ pub fn window(ctx: &egui::Context, open: &mut bool, s: &mut Settings) -> bool {
                     ui.label("Accent colour");
                     ui.horizontal(|ui| {
                         for a in Accent::ALL {
-                            let text =
-                                egui::RichText::new(format!("● {}", a.label())).color(a.color());
+                            // The square in the colour itself, the name easy to read.
+                            let mut text = egui::text::LayoutJob::default();
+                            for (part, color) in [
+                                ("■ ", a.color()),
+                                (a.label(), ui.visuals().strong_text_color()),
+                            ] {
+                                text.append(
+                                    part,
+                                    0.0,
+                                    egui::TextFormat::simple(egui::FontId::proportional(14.0), color),
+                                );
+                            }
                             ui.selectable_value(&mut s.accent, a, text);
                         }
                     });
                     ui.end_row();
-                    ui.label("Matches");
+                    crate::widgets::row_label(ui, "Matches");
                     ui.vertical(|ui| {
                         ui.checkbox(
                             &mut s.term_colours,
@@ -182,10 +214,51 @@ pub fn window(ctx: &egui::Context, open: &mut bool, s: &mut Settings) -> bool {
                         ui.checkbox(&mut s.underline_matches, "Underline matches");
                     });
                     ui.end_row();
-                    ui.label("Viewer");
-                    ui.checkbox(&mut s.syntax_colouring, "Colour source code");
+                    crate::widgets::row_label(ui, "Viewer");
+                    ui.vertical(|ui| {
+                        ui.checkbox(&mut s.syntax_colouring, "Colour source code");
+                        ui.horizontal(|ui| {
+                            ui.label("Letter size");
+                            ui.add(egui::DragValue::new(&mut s.content_font).range(8.0..=32.0));
+                            ui.label("Tab width");
+                            ui.add(egui::DragValue::new(&mut s.tab_width).range(1..=16));
+                        });
+                    });
                     ui.end_row();
-                    ui.label("Editor");
+                    crate::widgets::row_label(ui, "Every search");
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(
+                                "Location filters used in every search, for example skip:node_modules",
+                            )
+                            .small()
+                            .weak(),
+                        )
+                        });
+                        let mut gone = None;
+                        for (i, (on, filter)) in s.filters.iter_mut().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.checkbox(on, "");
+                                ui.add(
+                                    crate::widgets::field(filter)
+                                        .hint_text("skip:NAME, folder:NAME or !path")
+                                        .desired_width(280.0),
+                                );
+                                if ui.button("✖").on_hover_text("Remove").clicked() {
+                                    gone = Some(i);
+                                }
+                            });
+                        }
+                        if let Some(i) = gone {
+                            s.filters.remove(i);
+                        }
+                        if ui.button("➕ Add a filter").clicked() {
+                            s.filters.push((true, String::new()));
+                        }
+                    });
+                    ui.end_row();
+                    crate::widgets::row_label(ui, "Editor");
                     ui.vertical(|ui| {
                         egui::ComboBox::from_id_salt("editor_preset")
                             .selected_text(
@@ -201,7 +274,7 @@ pub fn window(ctx: &egui::Context, open: &mut bool, s: &mut Settings) -> bool {
                                 }
                             });
                         ui.add(
-                            egui::TextEdit::singleline(&mut s.editor)
+                            crate::widgets::field(&mut s.editor)
                                 .hint_text("command, e.g. myeditor +{line} \"{file}\"")
                                 .desired_width(320.0),
                         );
@@ -212,25 +285,25 @@ pub fn window(ctx: &egui::Context, open: &mut bool, s: &mut Settings) -> bool {
                         );
                     });
                     ui.end_row();
-                    ui.label("Alerts");
+                    crate::widgets::row_label(ui, "Alerts");
                     ui.vertical(|ui| {
                         ui.checkbox(&mut s.notify_finished, "Notify me when a search finishes in the background");
                         ui.checkbox(&mut s.sound_finished, "Sound when a search finishes");
                         ui.checkbox(&mut s.sound_found, "Sound when the first result is found");
                         ui.horizontal(|ui| {
                             ui.add(
-                                egui::TextEdit::singleline(&mut s.sound_file)
+                                crate::widgets::field(&mut s.sound_file)
                                     .hint_text("system sound")
                                     .desired_width(220.0),
                             );
-                            if ui.small_button("…").clicked()
+                            if ui.button("…").clicked()
                                 && let Some(p) = rfd::FileDialog::new()
                                     .add_filter("Sound", &["wav", "ogg", "oga", "aiff", "mp3"])
                                     .pick_file()
                             {
                                 s.sound_file = p.display().to_string();
                             }
-                            if ui.small_button("▶ Try").clicked() {
+                            if ui.button("▶ Try").clicked() {
                                 crate::alerts::play(crate::alerts::Event::Finished, &s.sound_file);
                             }
                         });
@@ -239,24 +312,25 @@ pub fn window(ctx: &egui::Context, open: &mut bool, s: &mut Settings) -> bool {
                     ui.label("Window");
                     ui.checkbox(&mut s.single_window, "Open further launches as tabs in this window");
                     ui.end_row();
-                    ui.label("Folders");
+                    crate::widgets::row_label(ui, "Folders");
                     ui.vertical(|ui| {
                         let mode = wedjat_core::paths::mode();
                         ui.label(egui::RichText::new(format!("Using {}", mode.describe())).small());
                         for (label, dir) in [
-                            ("Settings", wedjat_core::paths::config_dir()),
-                            ("Indexes", wedjat_core::paths::data_dir()),
-                            ("Cache", wedjat_core::paths::cache_dir()),
-                        ] {
-                            ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new(format!("{label}: {}", dir.display())).small().weak());
-                                if ui.small_button("Open").clicked() {
-                                    let _ = std::fs::create_dir_all(&dir);
-                                    let _ = crate::platform::open(&dir);
-                                }
-                            });
-                        }
-                        ui.label(
+    ("Settings", wedjat_core::paths::config_dir()),
+    ("Indexes", wedjat_core::paths::data_dir()),
+    ("Cache", wedjat_core::paths::cache_dir()),
+] {
+    ui.horizontal(|ui| {
+        if ui.small_button("Open").clicked() {
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = crate::platform::open(&dir);
+        }
+        let text = format!("{label}: {}", dir.display());
+        ui.label(egui::RichText::new(text).small().weak());
+    });
+}
+ui.label(
                             egui::RichText::new(format!(
                                 "For portable use, put a file named “{}” next to the program; or set WEDJAT_HOME.",
                                 wedjat_core::paths::PORTABLE_MARKER
@@ -270,7 +344,7 @@ pub fn window(ctx: &egui::Context, open: &mut bool, s: &mut Settings) -> bool {
                         }
                     });
                     ui.end_row();
-                    ui.label("History");
+                    crate::widgets::row_label(ui, "History");
                     ui.vertical(|ui| {
                         ui.horizontal(|ui| {
                             ui.label("Keep");
@@ -285,6 +359,6 @@ pub fn window(ctx: &egui::Context, open: &mut bool, s: &mut Settings) -> bool {
                     });
                     ui.end_row();
                 });
-        });
+        }));
     *s != before
 }

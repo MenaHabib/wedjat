@@ -14,7 +14,7 @@ use crate::form::{
     type_label,
 };
 use crate::theme;
-use egui::{ComboBox, Key, RichText, TextEdit, Ui};
+use egui::{ComboBox, Key, RichText, Ui};
 use wedjat_core::{ExprType, FuzzySensitivity, LocationSyntax, RegexSyntax, Tri};
 
 fn caption(ui: &mut Ui, text: &str) {
@@ -47,19 +47,19 @@ fn input(
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         let buttons = if with_editor { 2.0 } else { 1.0 };
-        let field = (width - buttons * 30.0).max(80.0);
+        // With the gap before it, and room for the widest symbol.
+        let field = (width - buttons * 37.0).max(80.0);
         let resp = ui.add(
-            TextEdit::singleline(value)
+            crate::widgets::field(value)
                 .hint_text(hint)
-                .desired_width(field)
-                .margin(egui::vec2(8.0, 6.0)),
+                .desired_width(field),
         );
         enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         if with_editor && ui.button("…").on_hover_text("Edit as a list").clicked() {
             editor = true;
         }
         ui.add_enabled_ui(!recent.is_empty(), |ui| {
-            ui.menu_button("▾", |ui| {
+            ui.menu_button("⏷", |ui| {
                 ui.set_max_width(460.0);
                 for item in recent {
                     if ui.button(item).clicked() {
@@ -147,12 +147,13 @@ pub fn search_bar(app: &mut WedjatApp, ui: &mut Ui) {
                 open_editor |= editor;
             });
             ui.vertical(|ui| {
-                ui.add_space(22.0);
+                // The same two rows as in the other columns.
+                ui.horizontal(|ui| caption(ui, " "));
                 if running {
                     if ui
                         .add(
                             egui::Button::new(RichText::new("■  Stop").strong())
-                                .min_size(egui::vec2(button_w, 34.0)),
+                                .min_size(egui::vec2(button_w, theme::CONTROL)),
                         )
                         .on_hover_text("Esc")
                         .clicked()
@@ -160,7 +161,10 @@ pub fn search_bar(app: &mut WedjatApp, ui: &mut Ui) {
                         stop = true;
                     }
                 } else if ui
-                    .add(theme::primary_button("🔍  Search"))
+                    .add(
+                        theme::primary_button("🔍  Search")
+                            .min_size(egui::vec2(button_w, theme::CONTROL)),
+                    )
                     .on_hover_text("F5")
                     .clicked()
                 {
@@ -242,7 +246,7 @@ pub fn search_bar(app: &mut WedjatApp, ui: &mut Ui) {
                     }
                 })
                 .response
-                .on_hover_text("Find candidate files with an index (Tools → Indexes…)");
+                .on_hover_text("Find candidate files with an index (Tools ➡ Indexes…)");
         }
         ui.separator();
         if ui
@@ -260,7 +264,7 @@ pub fn search_bar(app: &mut WedjatApp, ui: &mut Ui) {
             app.fav_ui.open = true;
         }
         if ui
-            .add(egui::Button::new("🪄").frame(false))
+            .add(egui::Button::new("✨").frame(false))
             .on_hover_text("Search assistant")
             .clicked()
         {
@@ -312,13 +316,14 @@ fn tri_combo(ui: &mut Ui, label: &str, value: &mut Tri) {
 }
 
 fn date_row(ui: &mut Ui, label: &str, value: &mut String) {
-    ui.label(label);
+    crate::widgets::row_label(ui, label);
     ui.vertical(|ui| {
         ui.add(
-            TextEdit::singleline(value)
-                .hint_text("e.g. today -7 days")
+            crate::widgets::field(value)
+                .hint_text("any time")
                 .desired_width(170.0),
-        );
+        )
+        .on_hover_text("A date (2026-12-21), or for example: today -7 days, start of month");
         match date_preview(value) {
             Some(Ok(v)) => {
                 ui.label(RichText::new(format!("= {v}")).small().weak());
@@ -378,14 +383,14 @@ pub fn options_drawer(app: &mut WedjatApp, ui: &mut Ui) {
             egui::Grid::new("size").num_columns(2).show(ui, |ui| {
                 ui.label("At least");
                 ui.add(
-                    TextEdit::singleline(&mut f.size_min)
+                    crate::widgets::field(&mut f.size_min)
                         .hint_text("e.g. 10KB")
                         .desired_width(120.0),
                 );
                 ui.end_row();
                 ui.label("At most");
                 ui.add(
-                    TextEdit::singleline(&mut f.size_max)
+                    crate::widgets::field(&mut f.size_max)
                         .hint_text("e.g. 2MB")
                         .desired_width(120.0),
                 );
@@ -476,7 +481,7 @@ pub fn options_drawer(app: &mut WedjatApp, ui: &mut Ui) {
                     ui.horizontal(|ui| {
                         let mut exts = c.extensions.join(",");
                         if ui
-                            .add(egui::TextEdit::singleline(&mut exts).hint_text("dwg,dxf").desired_width(70.0))
+                            .add(crate::widgets::field(&mut exts).hint_text("dwg,dxf").desired_width(70.0))
                             .changed()
                         {
                             c.extensions = exts
@@ -486,11 +491,11 @@ pub fn options_drawer(app: &mut WedjatApp, ui: &mut Ui) {
                                 .collect();
                         }
                         ui.add(
-                            egui::TextEdit::singleline(&mut c.command)
+                            crate::widgets::field(&mut c.command)
                                 .hint_text("program {file}")
                                 .desired_width(150.0),
                         );
-                        if ui.small_button("✕").clicked() {
+                        if ui.button("✖").clicked() {
                             remove = Some(i);
                         }
                     });
@@ -498,7 +503,7 @@ pub fn options_drawer(app: &mut WedjatApp, ui: &mut Ui) {
                 if let Some(i) = remove {
                     d.converters.remove(i);
                 }
-                if ui.small_button("＋ Add converter").clicked() {
+                if ui.button("➕ Add converter").clicked() {
                     d.converters.push(wedjat_core::Converter::default());
                 }
                 ui.label(RichText::new("Formats").small().strong().weak());
@@ -566,7 +571,7 @@ pub fn options_drawer(app: &mut WedjatApp, ui: &mut Ui) {
                     ui.label("Tesseract");
                     let mut path = o.tesseract.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
                     let resp = ui.add(
-                        egui::TextEdit::singleline(&mut path)
+                        crate::widgets::field(&mut path)
                             .hint_text("found automatically")
                             .desired_width(150.0),
                     );
@@ -574,7 +579,7 @@ pub fn options_drawer(app: &mut WedjatApp, ui: &mut Ui) {
                     if resp.changed() {
                         o.tesseract = (!path.trim().is_empty()).then(|| std::path::PathBuf::from(path.trim()));
                     }
-                    if ui.small_button("…").clicked()
+                    if ui.button("…").clicked()
                         && let Some(p) = rfd::FileDialog::new().pick_file()
                     {
                         o.tesseract = Some(p);
@@ -672,13 +677,13 @@ pub fn options_drawer(app: &mut WedjatApp, ui: &mut Ui) {
             );
             ui.horizontal(|ui| {
                 ui.label("param");
-                ui.add(egui::TextEdit::singleline(&mut f.script_param).desired_width(120.0));
+                ui.add(crate::widgets::field(&mut f.script_param).desired_width(120.0));
             });
             ui.horizontal(|ui| {
                 if ui.small_button("Example").clicked() {
                     f.script_code = wedjat_script::EXAMPLE.to_string();
                 }
-                if ui.small_button("Load…").clicked()
+                if ui.button("Load…").clicked()
                     && let Some(p) = rfd::FileDialog::new().add_filter("Lua script", &["lua"]).pick_file()
                 {
                     match std::fs::read_to_string(&p) {
@@ -686,7 +691,7 @@ pub fn options_drawer(app: &mut WedjatApp, ui: &mut Ui) {
                         Err(e) => app.notice = Some(format!("⚠ {}: {e}", p.display())),
                     }
                 }
-                if ui.small_button("Save…").clicked()
+                if ui.button("Save…").clicked()
                     && let Some(p) = rfd::FileDialog::new()
                         .add_filter("Lua script", &["lua"])
                         .set_file_name("filter.lua")
@@ -695,7 +700,7 @@ pub fn options_drawer(app: &mut WedjatApp, ui: &mut Ui) {
                 {
                     app.notice = Some(format!("⚠ {e}"));
                 }
-                if ui.small_button("Clear").clicked() {
+                if ui.button("Clear").clicked() {
                     f.script_code.clear();
                 }
             });

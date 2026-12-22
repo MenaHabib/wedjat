@@ -73,6 +73,7 @@ recognition, or with `--ocr` (see `wedjat-cli --list-ocr-langs`).
 
 ## More
 
+- [docs/GUIDE.md](docs/GUIDE.md): the user guide.
 - [docs/API.md](docs/API.md): the C API, the .NET wrapper, script filters and converter programs.
 - [docs/ADMINISTRATION.md](docs/ADMINISTRATION.md): data folders, portable mode, policies and file manager menus.
 

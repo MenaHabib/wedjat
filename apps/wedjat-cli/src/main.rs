@@ -8,6 +8,22 @@
 
 //! Console front end for Wedjat.
 
+/// Prints a line. When nobody reads the output any more (`| head`), it is left out.
+macro_rules! say {
+    ($($text:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), $($text)*);
+    }};
+}
+
+/// The same for the error stream.
+macro_rules! warn {
+    ($($text:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($text)*);
+    }};
+}
+
 use wedjat_cli::args;
 
 use args::{Action, Cli};
@@ -23,17 +39,17 @@ fn main() -> ExitCode {
     let action = match wedjat_cli::arguments().and_then(|argv| args::parse(&argv)) {
         Ok(a) => a,
         Err(e) => {
-            eprintln!("wedjat-cli: {e}");
+            warn!("wedjat-cli: {e}");
             return ExitCode::from(2);
         }
     };
     match action {
         Action::Help => {
-            println!("{}\n\n{}", wedjat_core::banner(), args::HELP);
+            say!("{}\n\n{}", wedjat_core::banner(), args::HELP);
             ExitCode::SUCCESS
         }
         Action::Version => {
-            println!("{}", wedjat_core::banner());
+            say!("{}", wedjat_core::banner());
             ExitCode::SUCCESS
         }
         Action::ListFormats => {
@@ -43,14 +59,14 @@ fn main() -> ExitCode {
                 } else {
                     "  (off unless --html-text)"
                 };
-                println!("{:<14} {}{note}", f.id(), f.label());
+                say!("{:<14} {}{note}", f.id(), f.label());
             }
-            println!();
-            println!(
+            say!();
+            say!(
                 "Archives:  {}",
                 wedjat_core::ContainerKind::ARCHIVE_IDS.join(", ")
             );
-            println!(
+            say!(
                 "Mail:      {}",
                 wedjat_core::ContainerKind::MAIL_IDS.join(", ")
             );
@@ -59,15 +75,15 @@ fn main() -> ExitCode {
         Action::ListOcr(configured) => match wedjat_ocr::find_tesseract(configured.as_deref()) {
             Some(exe) => {
                 let version = wedjat_ocr::version(&exe).unwrap_or_default();
-                println!("{} ({version})", exe.display());
+                say!("{} ({version})", exe.display());
                 match wedjat_ocr::languages(&exe) {
-                    Ok(langs) => println!("languages: {}", langs.join(" ")),
-                    Err(e) => eprintln!("wedjat-cli: {e}"),
+                    Ok(langs) => say!("languages: {}", langs.join(" ")),
+                    Err(e) => warn!("wedjat-cli: {e}"),
                 }
                 ExitCode::SUCCESS
             }
             None => {
-                eprintln!(
+                warn!(
                     "wedjat-cli: Tesseract was not found; install it, or give its path with --tesseract"
                 );
                 ExitCode::from(2)
@@ -75,7 +91,7 @@ fn main() -> ExitCode {
         },
         Action::ListXslt => {
             for (name, about, _) in wedjat_report::xslt::SAMPLES {
-                println!("{name:<20} {about}");
+                say!("{name:<20} {about}");
             }
             ExitCode::SUCCESS
         }
@@ -85,11 +101,11 @@ fn main() -> ExitCode {
                 .find(|(n, _, _)| *n == name)
             {
                 Some((_, _, text)) => {
-                    print!("{text}");
+                    say!("{}", text.trim_end());
                     ExitCode::SUCCESS
                 }
                 None => {
-                    eprintln!("wedjat-cli: no example stylesheet named '{name}' (see --list-xslt)");
+                    warn!("wedjat-cli: no example stylesheet named '{name}' (see --list-xslt)");
                     ExitCode::from(2)
                 }
             }
@@ -98,7 +114,9 @@ fn main() -> ExitCode {
             Ok(stats) if stats.found_files > 0 => ExitCode::SUCCESS,
             Ok(_) => ExitCode::from(1),
             Err(e) => {
-                eprintln!("wedjat-cli: {e}");
+                if !e.is_empty() {
+                    warn!("wedjat-cli: {e}");
+                }
                 ExitCode::from(2)
             }
         },
@@ -214,7 +232,11 @@ fn run(cli: Cli) -> Result<Stats, String> {
     } else {
         (None, Some(writer))
     };
-    let io_err = |e: io::Error| format!("cannot write results: {e}");
+    // Nobody reads the output any more: stop without a message.
+    let io_err = |e: io::Error| match e.kind() {
+        io::ErrorKind::BrokenPipe => String::new(),
+        _ => format!("cannot write results: {e}"),
+    };
     if let Some(e) = exporter.as_mut() {
         e.begin().map_err(io_err)?;
     }
@@ -236,8 +258,8 @@ fn run(cli: Cli) -> Result<Stats, String> {
                 }
                 if !cli.quiet && report != wedjat_report::Report::Errors {
                     match &m.path {
-                        Some(p) => eprintln!("wedjat-cli: {}: {}", p.display(), m.text),
-                        None => eprintln!("wedjat-cli: {}", m.text),
+                        Some(p) => warn!("wedjat-cli: {}: {}", p.display(), m.text),
+                        None => warn!("wedjat-cli: {}", m.text),
                     }
                 }
                 if keep_hits {
@@ -269,7 +291,7 @@ fn run(cli: Cli) -> Result<Stats, String> {
                         &AtomicBool::new(false),
                         &AtomicUsize::new(0),
                     );
-                    eprintln!(
+                    warn!(
                         "wedjat-cli: copied {} file(s), skipped {}, {} failed{}",
                         summary.copied,
                         summary.skipped,
@@ -281,7 +303,7 @@ fn run(cli: Cli) -> Result<Stats, String> {
                         }
                     );
                     for (path, e) in &summary.failed {
-                        eprintln!("wedjat-cli: {}: {e}", path.display());
+                        warn!("wedjat-cli: {}: {e}", path.display());
                     }
                     if !summary.failed.is_empty() {
                         return Err("not all files were copied".into());
@@ -298,7 +320,7 @@ fn run(cli: Cli) -> Result<Stats, String> {
 }
 
 fn print_stats(s: &Stats) {
-    eprintln!(
+    warn!(
         "found {} item(s) ({} bytes), {} hit(s); searched {} file(s) ({} bytes); checked {}; \
          excluded {} by name, {} by filters, {} by contents; {} error(s); {:.3} s",
         s.found_files,

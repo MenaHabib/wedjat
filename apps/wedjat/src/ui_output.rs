@@ -212,7 +212,9 @@ pub fn export_window(
         .collapsible(false)
         .resizable(false)
         .open(&mut open)
-        .show(ctx, |ui| target = export_body(ui, ui_state, counts, busy));
+        .show(ctx, |ui| {
+            target = crate::widgets::scrolled(ui, |ui| export_body(ui, ui_state, counts, busy));
+        });
     ui_state.open = open;
     target
 }
@@ -264,7 +266,7 @@ fn export_body(ui: &mut Ui, s: &mut ExportUi, counts: Counts, busy: bool) -> Opt
             if s.kind == Kind::Xslt {
                 ui.label("Stylesheet");
                 ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut s.xslt).desired_width(200.0));
+                    ui.add(crate::widgets::field(&mut s.xslt).desired_width(200.0));
                     if ui.button("Browse…").clicked()
                         && let Some(p) = rfd::FileDialog::new()
                             .add_filter("XSLT stylesheet", &["xsl", "xslt"])
@@ -320,7 +322,7 @@ fn export_body(ui: &mut Ui, s: &mut ExportUi, counts: Counts, busy: bool) -> Opt
                     ui.selectable_value(&mut s.encoding, OutputEncoding::Ascii, "ASCII");
                 });
             ui.end_row();
-            ui.label("Columns");
+            crate::widgets::row_label(ui, "Columns");
             ui.vertical(|ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.set_max_width(320.0);
@@ -341,7 +343,7 @@ fn export_body(ui: &mut Ui, s: &mut ExportUi, counts: Counts, busy: bool) -> Opt
                 ui.checkbox(&mut s.header, "Column headers");
             });
             ui.end_row();
-            ui.label("Include");
+            crate::widgets::row_label(ui, "Include");
             ui.vertical(|ui| {
                 ui.checkbox(&mut s.surrounding, "Surrounding lines (text format)");
                 ui.add_enabled(
@@ -360,12 +362,6 @@ fn export_body(ui: &mut Ui, s: &mut ExportUi, counts: Counts, busy: bool) -> Opt
     ui.add_space(8.0);
     ui.horizontal(|ui| {
         if ui
-            .add_enabled(!busy, egui::Button::new("📋 Copy to clipboard"))
-            .clicked()
-        {
-            target = Some(Target::Clipboard);
-        }
-        if ui
             .add_enabled(!busy, crate::theme::primary_button("💾 Save to file…"))
             .clicked()
         {
@@ -380,6 +376,12 @@ fn export_body(ui: &mut Ui, s: &mut ExportUi, counts: Counts, busy: bool) -> Opt
             {
                 target = Some(Target::File(path));
             }
+        }
+        if ui
+            .add_enabled(!busy, egui::Button::new("📋 Copy to clipboard"))
+            .clicked()
+        {
+            target = Some(Target::Clipboard);
         }
         if busy {
             ui.spinner();
@@ -482,122 +484,128 @@ pub fn copy_window(
         .resizable(false)
         .open(&mut open)
         .show(ctx, |ui| {
-            egui::Grid::new("copy_grid")
-                .num_columns(2)
-                .spacing([14.0, 8.0])
-                .show(ui, |ui| {
-                    ui.label("Copy into");
-                    ui.vertical(|ui| {
-                        ui.horizontal(|ui| {
-                            ui.radio_value(&mut s.zip, false, "A folder");
-                            ui.radio_value(&mut s.zip, true, "A ZIP file");
-                        });
-                        ui.horizontal(|ui| {
-                            ui.add(egui::TextEdit::singleline(&mut s.dest).desired_width(240.0));
-                            if ui.button("Browse…").clicked() {
-                                let picked = if s.zip {
-                                    rfd::FileDialog::new()
-                                        .add_filter("ZIP file", &["zip"])
-                                        .set_file_name("found.zip")
-                                        .save_file()
-                                } else {
-                                    rfd::FileDialog::new().pick_folder()
-                                };
-                                if let Some(p) = picked {
-                                    s.dest = p.display().to_string();
+            crate::widgets::scrolled(ui, |ui| {
+                egui::Grid::new("copy_grid")
+                    .num_columns(2)
+                    .spacing([14.0, 8.0])
+                    .show(ui, |ui| {
+                        crate::widgets::row_label(ui, "Copy into");
+                        ui.vertical(|ui| {
+                            ui.horizontal(|ui| {
+                                ui.radio_value(&mut s.zip, false, "A folder");
+                                ui.radio_value(&mut s.zip, true, "A ZIP file");
+                            });
+                            ui.horizontal(|ui| {
+                                ui.add(crate::widgets::field(&mut s.dest).desired_width(240.0));
+                                if ui.button("Browse…").clicked() {
+                                    let picked = if s.zip {
+                                        rfd::FileDialog::new()
+                                            .add_filter("ZIP file", &["zip"])
+                                            .set_file_name("found.zip")
+                                            .save_file()
+                                    } else {
+                                        rfd::FileDialog::new().pick_folder()
+                                    };
+                                    if let Some(p) = picked {
+                                        s.dest = p.display().to_string();
+                                    }
                                 }
-                            }
+                            });
                         });
-                    });
-                    ui.end_row();
-                    ui.label("Folders");
-                    ui.vertical(|ui| {
-                        ui.radio_value(
-                            &mut s.opts.structure,
-                            Structure::Flat,
-                            "All files directly in the destination",
-                        );
-                        ui.radio_value(
-                            &mut s.opts.structure,
-                            Structure::FromCommonFolder,
-                            "Keep folders below the folder they share",
-                        );
-                        ui.radio_value(
-                            &mut s.opts.structure,
-                            Structure::FullPath,
-                            "Keep the whole folder path",
-                        );
-                    });
-                    ui.end_row();
-                    ui.label("Same name");
-                    ui.vertical(|ui| {
-                        ui.radio_value(&mut s.opts.duplicates, Duplicates::Number, "Add a number");
-                        ui.radio_value(
-                            &mut s.opts.duplicates,
-                            Duplicates::Overwrite,
-                            "Replace (folders only)",
-                        );
-                        ui.radio_value(&mut s.opts.duplicates, Duplicates::Skip, "Skip");
-                    });
-                    ui.end_row();
-                    ui.label("Options");
-                    ui.vertical(|ui| {
-                        ui.checkbox(&mut s.opts.keep_times, "Keep file times");
-                        ui.checkbox(&mut s.opts.keep_read_only, "Keep the read-only flag");
-                        if cfg!(windows) {
-                            ui.checkbox(
-                                &mut s.opts.keep_attributes,
-                                "Keep the hidden, system and archive attributes",
+                        ui.end_row();
+                        crate::widgets::row_label(ui, "Folders");
+                        ui.vertical(|ui| {
+                            ui.radio_value(
+                                &mut s.opts.structure,
+                                Structure::Flat,
+                                "All files directly in the destination",
                             );
-                        }
-                        ui.checkbox(
-                            &mut s.opts.container_files,
-                            "For items inside archives or mail, copy the archive or mail file",
-                        );
-                        ui.add_enabled(
-                            counts.selected > 0,
-                            egui::Checkbox::new(
-                                &mut s.selected_only,
-                                format!("Only the {} selected", counts.selected),
-                            ),
-                        );
+                            ui.radio_value(
+                                &mut s.opts.structure,
+                                Structure::FromCommonFolder,
+                                "Keep folders below the folder they share",
+                            );
+                            ui.radio_value(
+                                &mut s.opts.structure,
+                                Structure::FullPath,
+                                "Keep the whole folder path",
+                            );
+                        });
+                        ui.end_row();
+                        crate::widgets::row_label(ui, "Same name");
+                        ui.vertical(|ui| {
+                            ui.radio_value(
+                                &mut s.opts.duplicates,
+                                Duplicates::Number,
+                                "Add a number",
+                            );
+                            ui.radio_value(
+                                &mut s.opts.duplicates,
+                                Duplicates::Overwrite,
+                                "Replace (folders only)",
+                            );
+                            ui.radio_value(&mut s.opts.duplicates, Duplicates::Skip, "Skip");
+                        });
+                        ui.end_row();
+                        crate::widgets::row_label(ui, "Options");
+                        ui.vertical(|ui| {
+                            ui.checkbox(&mut s.opts.keep_times, "Keep file times");
+                            ui.checkbox(&mut s.opts.keep_read_only, "Keep the read-only flag");
+                            if cfg!(windows) {
+                                ui.checkbox(
+                                    &mut s.opts.keep_attributes,
+                                    "Keep the hidden, system and archive attributes",
+                                );
+                            }
+                            ui.checkbox(
+                                &mut s.opts.container_files,
+                                "For items inside archives or mail, copy the archive or mail file",
+                            );
+                            ui.add_enabled(
+                                counts.selected > 0,
+                                egui::Checkbox::new(
+                                    &mut s.selected_only,
+                                    format!("Only the {} selected", counts.selected),
+                                ),
+                            );
+                        });
+                        ui.end_row();
                     });
-                    ui.end_row();
-                });
-            if counts.selected == 0 {
-                s.selected_only = false;
-            }
-            let items = if s.selected_only {
-                counts.selected
-            } else {
-                counts.shown
-            };
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                let ready = !s.dest.trim().is_empty() && items > 0;
-                if ui
-                    .add_enabled(
-                        ready,
-                        crate::theme::primary_button(&format!("Copy {items} item(s)")),
-                    )
-                    .clicked()
-                {
-                    let mut path = PathBuf::from(s.dest.trim());
-                    if s.zip
-                        && path
-                            .extension()
-                            .is_none_or(|e| !e.eq_ignore_ascii_case("zip"))
-                    {
-                        path.set_extension("zip");
-                    }
-                    let dest = if s.zip {
-                        Destination::Zip(path)
-                    } else {
-                        Destination::Folder(path)
-                    };
-                    job = Some((dest, s.opts.clone()));
+                if counts.selected == 0 {
+                    s.selected_only = false;
                 }
-            });
+                let items = if s.selected_only {
+                    counts.selected
+                } else {
+                    counts.shown
+                };
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    let ready = !s.dest.trim().is_empty() && items > 0;
+                    if ui
+                        .add_enabled(
+                            ready,
+                            crate::theme::primary_button(&format!("Copy {items} item(s)")),
+                        )
+                        .clicked()
+                    {
+                        let mut path = PathBuf::from(s.dest.trim());
+                        if s.zip
+                            && path
+                                .extension()
+                                .is_none_or(|e| !e.eq_ignore_ascii_case("zip"))
+                        {
+                            path.set_extension("zip");
+                        }
+                        let dest = if s.zip {
+                            Destination::Zip(path)
+                        } else {
+                            Destination::Folder(path)
+                        };
+                        job = Some((dest, s.opts.clone()));
+                    }
+                });
+            })
         });
     s.open = open && job.is_none();
     job

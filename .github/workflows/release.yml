@@ -60,8 +60,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: x86_64-unknown-linux-gnu, os: ubuntu-latest }
-          - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm }
+          # The oldest Ubuntu offered, so that the programs run on more systems.
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm }
           - { target: x86_64-pc-windows-msvc, os: windows-latest }
           - { target: aarch64-pc-windows-msvc, os: windows-latest }
           - { target: x86_64-apple-darwin, os: macos-latest }
@@ -83,36 +84,70 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          name="wedjat-${RELEASE_TAG}-${{ matrix.target }}"
-          mkdir -p "dist/$name"
-          ext=""
-          if [[ "${{ matrix.target }}" == *windows* ]]; then ext=".exe"; fi
-          for bin in wedjat wedjat-cli wedjat-reader wedjat-idx; do
-            cp "target/${{ matrix.target }}/release/${bin}${ext}" "dist/$name/"
-          done
-          for lib in wedjat.dll libwedjat.so libwedjat.dylib; do
-            if [ -f "target/${{ matrix.target }}/release/$lib" ]; then
-              cp "target/${{ matrix.target }}/release/$lib" "dist/$name/"
-            fi
-          done
-          cp -r bindings "dist/$name/"
-          cp LICENSE README.md TRADEMARKS.md "dist/$name/"
-          cd dist
-          if [[ "${{ matrix.target }}" == *windows* ]]; then
-            7z a -tzip "$name.zip" "$name" > /dev/null
-          else
-            tar -czf "$name.tar.gz" "$name"
-          fi
-          rm -rf "$name"
+          version="${RELEASE_TAG#v}"
+          target="${{ matrix.target }}"
+          programs="target/$target/release"
+          mkdir -p dist
+          python="$(command -v python3 || command -v python)"
+          "$python" packaging/licences.py "$target" THIRD-PARTY.txt
+          case "$target" in
+            *linux*)
+              sudo apt-get update && sudo apt-get install -y rpm
+              packaging/linux/build.sh "$version" "$programs" THIRD-PARTY.txt dist
+              ;;
+            *apple*)
+              case "$target" in aarch64*) arch=arm64 ;; *) arch=x64 ;; esac
+              packaging/macos/build.sh "$version" "$programs" THIRD-PARTY.txt "dist/wedjat-$version-macos-$arch.dmg"
+              ;;
+            *windows*)
+              # The installer is made from this archive in the next job.
+              case "$target" in aarch64*) arch=arm64 ;; *) arch=x64 ;; esac
+              name="wedjat-$version-windows-$arch"
+              mkdir "$name"
+              cp "$programs"/{wedjat,wedjat-cli,wedjat-idx,wedjat-reader}.exe "$programs/wedjat.dll" "$name/"
+              cp THIRD-PARTY.txt bindings/c/wedjat.h README.md docs/GUIDE.md "$name/"
+              cp LICENSE "$name/LICENSE.txt"
+              7z a -tzip "dist/$name.zip" "$name" > /dev/null
+              ;;
+          esac
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: dist-${{ matrix.target }}
           path: dist/*
           if-no-files-found: error
 
+  installer:
+    name: Windows installers
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: dist-*-windows-msvc
+          path: zips
+          merge-multiple: true
+      - name: Build
+        run: |
+          set -euo pipefail
+          sudo apt-get update && sudo apt-get install -y nsis
+          mkdir dist
+          for zip in zips/*.zip; do
+            name="$(basename "$zip" .zip)"
+            unzip -q "$zip" -d programs
+            packaging/windows/build.sh "${RELEASE_TAG#v}" "programs/$name" "dist/$name-setup.exe"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: dist-installers
+          path: dist/*
+          if-no-files-found: error
+
   publish:
     name: Sign and publish
-    needs: build
+    needs: [build, installer]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -120,7 +155,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-          sparse-checkout: docs/release-signing-key.asc
+          sparse-checkout: |
+            docs/release-signing-key.asc
           sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:

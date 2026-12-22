@@ -12,7 +12,7 @@ use crate::app::WedjatApp;
 use crate::columns::Column;
 use crate::platform;
 use crate::tab::DetailTab;
-use egui::{Align, Layout, RichText, Sense, TextEdit, Ui};
+use egui::{Align, Layout, RichText, Sense, Ui};
 use egui_extras::{Column as TableColumn, TableBuilder};
 
 enum Action {
@@ -25,6 +25,7 @@ enum Action {
     Reveal(usize),
     SaveCopy(usize),
     Edit(usize),
+    CopyFiles,
     CopyPaths,
     CopyNames,
     ShowInViewer(usize),
@@ -40,6 +41,10 @@ fn width(col: Column) -> f32 {
         Column::Kind => 90.0,
         Column::Modified | Column::Created | Column::Accessed => 128.0,
         Column::Matches => 76.0,
+        Column::NameLength | Column::PathLength => 90.0,
+        Column::Depth => 60.0,
+        Column::Owner | Column::LastAuthor => 140.0,
+        Column::ProductVersion | Column::FileVersion => 110.0,
     }
 }
 
@@ -48,8 +53,14 @@ pub fn show(app: &mut WedjatApp, ui: &mut Ui) {
     {
         let tab = &mut app.tabs[app.active];
         ui.horizontal(|ui| {
-            ui.toggle_value(&mut tab.show_filters, "Filter columns")
-                .on_hover_text("Filter the results as you type, per column");
+            let filters = egui::Button::new("Filter columns").selected(tab.show_filters);
+            if ui
+                .add(filters)
+                .on_hover_text("Filter the results as you type, per column")
+                .clicked()
+            {
+                tab.show_filters = !tab.show_filters;
+            }
             if tab.view.len() != tab.results.len() || tab.filter_text.iter().any(|t| !t.is_empty())
             {
                 ui.label(
@@ -63,7 +74,8 @@ pub fn show(app: &mut WedjatApp, ui: &mut Ui) {
     if tab.results.is_empty() {
         ui.vertical_centered(|ui| {
             ui.add_space(ui.available_height() * 0.28);
-            crate::icon::eye(ui, 64.0, crate::theme::accent().color());
+            let ink = crate::theme::accent_ink(ui);
+            crate::icon::eye(ui, 64.0, ink);
             ui.add_space(10.0);
             let (title, hint) = if tab.is_running() {
                 ("Searching…", "Results appear here as they are found.")
@@ -84,6 +96,7 @@ pub fn show(app: &mut WedjatApp, ui: &mut Ui) {
         return;
     }
 
+    let mut columns = app.settings.columns.clone();
     let modifiers = ui.input(|i| i.modifiers);
     let header_height = if tab.show_filters { 48.0 } else { 22.0 };
     let row_height = ui.text_style_height(&egui::TextStyle::Body) + 10.0;
@@ -91,49 +104,70 @@ pub fn show(app: &mut WedjatApp, ui: &mut Ui) {
         .id_salt("results-h")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            table(ui, tab, header_height, row_height, modifiers, &mut actions)
+            let mut layout = Layouts {
+                columns: &mut columns,
+                header: header_height,
+                row: row_height,
+            };
+            table(ui, tab, &mut layout, modifiers, &mut actions)
         });
+    app.settings.columns = columns;
     apply(app, ui, actions);
+}
+
+/// The table's columns, and the heights of its rows.
+struct Layouts<'a> {
+    columns: &'a mut Vec<Column>,
+    header: f32,
+    row: f32,
 }
 
 fn table(
     ui: &mut Ui,
     tab: &crate::tab::SearchTab,
-    header_height: f32,
-    row_height: f32,
+    layout: &mut Layouts<'_>,
     modifiers: egui::Modifiers,
     actions: &mut Vec<Action>,
 ) {
+    let shown = layout.columns.clone();
     let mut builder = TableBuilder::new(ui)
+        // Other columns have other widths.
+        .id_salt(shown.iter().map(|c| c.index()).collect::<Vec<_>>())
         .striped(true)
         .resizable(true)
         .sense(Sense::click())
         .cell_layout(Layout::left_to_right(Align::Center))
         .min_scrolled_height(0.0);
-    for col in Column::ALL {
+    for &col in &shown {
         builder = builder.column(TableColumn::initial(width(col)).at_least(40.0).clip(true));
     }
     builder
-        .header(header_height, |mut header| {
-            for col in Column::ALL {
+        .header(layout.header, |mut header| {
+            for &col in &shown {
                 header.col(|ui| {
                     ui.vertical(|ui| {
                         let arrow = match tab.sort {
-                            Some((c, true)) if c == col => " ▲",
-                            Some((c, false)) if c == col => " ▼",
+                            Some((c, true)) if c == col => " ⏶",
+                            Some((c, false)) if c == col => " ⏷",
                             _ => "",
                         };
                         let title = RichText::new(format!("{}{arrow}", col.title().to_uppercase()))
                             .small()
                             .strong()
                             .weak();
-                        if ui.add(egui::Button::new(title).frame(false)).clicked() {
+                        let head = ui
+                            .add(egui::Button::new(title).frame(false))
+                            .on_hover_text("Click to sort, right-click to choose columns");
+                        if head.clicked() {
                             actions.push(Action::Sort(col));
                         }
+                        egui::Popup::context_menu(&head)
+                            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                            .show(|ui| crate::app::column_choice(ui, layout.columns));
                         if tab.show_filters {
                             let i = col.index();
                             let mut text = tab.filter_text[i].clone();
-                            let mut edit = TextEdit::singleline(&mut text)
+                            let mut edit = crate::widgets::field(&mut text)
                                 .hint_text("filter")
                                 .desired_width(f32::INFINITY);
                             if tab.filter_errors[i].is_some() {
@@ -152,17 +186,17 @@ fn table(
             }
         })
         .body(|body| {
-            body.rows(row_height, tab.view.len(), |mut row| {
+            body.rows(layout.row, tab.view.len(), |mut row| {
                 let pos = row.index();
                 let idx = tab.view[pos];
                 let hit = &tab.results[idx];
                 row.set_selected(tab.selection.contains(&idx));
-                for col in Column::ALL {
+                for &col in &shown {
                     row.col(|ui| match col {
                         Column::Name => {
-                            let icon = crate::theme::file_icon(&hit.name, hit.is_dir);
+                            crate::theme::icon(ui, crate::theme::file_icon(&hit.name, hit.is_dir));
                             ui.add(
-                                egui::Label::new(format!("{icon}  {}", hit.name))
+                                egui::Label::new(hit.name.as_str())
                                     .selectable(false)
                                     .truncate(),
                             );
@@ -186,16 +220,20 @@ fn table(
                         Column::Size => {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 ui.add(
-                                    egui::Label::new(RichText::new(col.text(hit)).weak())
-                                        .selectable(false),
+                                    egui::Label::new(
+                                        RichText::new(col.text(hit, tab.details(idx))).weak(),
+                                    )
+                                    .selectable(false),
                                 );
                             });
                         }
                         _ => {
                             ui.add(
-                                egui::Label::new(RichText::new(col.text(hit)).weak())
-                                    .selectable(false)
-                                    .truncate(),
+                                egui::Label::new(
+                                    RichText::new(col.text(hit, tab.details(idx))).weak(),
+                                )
+                                .selectable(false)
+                                .truncate(),
                             );
                         }
                     });
@@ -248,6 +286,14 @@ fn table(
                         ui.close();
                     }
                     ui.separator();
+                    if ui
+                        .button("Copy")
+                        .on_hover_text("Copies the files, for pasting in a file manager")
+                        .clicked()
+                    {
+                        actions.push(Action::CopyFiles);
+                        ui.close();
+                    }
                     if ui.button("Copy path").clicked() {
                         actions.push(Action::CopyPaths);
                         ui.close();
@@ -290,6 +336,7 @@ fn apply(app: &mut WedjatApp, ui: &Ui, actions: Vec<Action>) {
                 app.edit_result(idx, line);
             }
             Action::SaveCopy(idx) => app.save_result(idx),
+            Action::CopyFiles => app.copy_files(),
             Action::CopyPaths => app.copy_selected(&ctx, false),
             Action::CopyNames => app.copy_selected(&ctx, true),
             Action::ShowInViewer(pos) => {

@@ -13,6 +13,7 @@
 //! and image metadata (EXIF). Every reader is wrapped so that a panic inside it becomes an
 //! error instead of bringing the search down.
 
+mod author;
 mod binary_office;
 mod html;
 mod markup;
@@ -21,6 +22,7 @@ mod rtf;
 mod sheets;
 mod xml;
 
+pub use author::last_author;
 pub use rtf::code_page;
 use std::path::Path;
 

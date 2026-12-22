@@ -135,7 +135,39 @@ pub fn highlighted(
     job
 }
 
+/// Contents of a window that scroll when the screen is too low for them.
+pub fn scrolled<R>(ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> R {
+    let room = (ui.ctx().content_rect().height() - 110.0).max(200.0);
+    egui::ScrollArea::vertical()
+        .max_height(room)
+        .min_scrolled_height(room)
+        .show(ui, contents)
+        .inner
+}
+
+/// The label of a row in a grid, beside the row's first line.
+pub fn row_label(ui: &mut Ui, text: &str) {
+    ui.vertical(|ui| ui.horizontal(|ui| ui.label(text)));
+}
+
+/// A text field of one line, as high as the buttons beside it.
+pub fn field(value: &mut dyn egui::TextBuffer) -> egui::TextEdit<'_> {
+    egui::TextEdit::singleline(value)
+        .margin(egui::Margin::symmetric(8, 2))
+        .min_size(egui::vec2(0.0, crate::theme::CONTROL))
+        .align(egui::Align2::LEFT_CENTER)
+}
+
+/// Tenths of points.
+static CONTENT_FONT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(130);
+
+/// Sets the size of [`mono`], from the settings.
+pub fn set_content_font(points: f32) {
+    CONTENT_FONT.store((points * 10.0) as u32, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Monospace font used for file contents.
 pub fn mono() -> FontId {
-    FontId::monospace(13.0)
+    let size = CONTENT_FONT.load(std::sync::atomic::Ordering::Relaxed) as f32 / 10.0;
+    FontId::monospace(size.clamp(6.0, 60.0))
 }

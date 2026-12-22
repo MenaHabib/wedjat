@@ -1,8 +1,9 @@
 # Feature checklist
 
-Wedjat's planned feature set for version 1.0. A ticked item is built and was tried on Linux. **A tick says nothing
-about Windows and macOS:** the code is checked to compile for Windows, but nothing has been run on either system yet.
-That is part of the release work (see [ROADMAP.md](ROADMAP.md)), like the open items here.
+Wedjat's planned feature set for version 1.0. A ticked item is built and was tried on Linux. **Windows** programs were
+tried with Wine only: installing and removing, the app, searches, documents, mail, indexes, policies and converters.
+**Nothing has been run on real Windows or on macOS yet.** That is part of the release work (see
+[ROADMAP.md](ROADMAP.md)), like the open items here.
 
 ## Search window
 
@@ -53,10 +54,9 @@ That is part of the release work (see [ROADMAP.md](ROADMAP.md)), like the open i
 - [x] Standard folders such as `<Documents>`, `<Desktop>`, `<AllDrives>` on every OS; `<Mail>` for the mailboxes of mail
       programs
 - [x] Environment variables (`%VAR%`, `${VAR}`)
-- [x] Extra location filters for a search in `wedjat-cli` (`--filter`)
-- [ ] Filters in the app that apply to every search, each switchable
+- [x] Location filters that apply to every search, each switchable
 - [x] Subfolders on or off
-- [ ] Editor for long location lists; load and save them
+- [x] Editor for long location lists; load and save them
 - [ ] Network shares and UNC paths (built, not tried)
 
 ## Dates, sizes and attributes
@@ -120,25 +120,27 @@ That is part of the release work (see [ROADMAP.md](ROADMAP.md)), like the open i
 ## Results
 
 - [x] Result table with sortable columns: name, folder, matches, size, modified, type, created, accessed
-- [ ] Choosing which columns are shown; more of them: owner, name length, path length, folder depth, product and file
-      version, last author
+- [x] Choosing which columns are shown; also name length, path length, folder depth, owner, and who saved a document
+      last. On Windows, product and file version (not tried on real Windows)
 - [x] Per-column filters as you type: Boolean text, numeric ranges with size units, date ranges including relative dates
 - [x] Folders listed before files
 - [x] Context menu: open, open in editor, show in folder, view, copy path or name
-- [ ] The system's own context menu; drag and drop and copy/paste of the files themselves
+- [x] Copying the files themselves, for pasting in a file manager; entries of archives and mail, too
+- [ ] The system's own context menu; dragging files out of the window
 - [x] Detail pane beside or below the results, or hidden
 - [x] Overview: counts and sizes found, searched, checked and pending, timings, errors and warnings
 - [x] Matches: highlighted matching lines, expandable surrounding lines, line numbers, open at a line
 - [x] Viewer: the whole file with matches highlighted, a second search, an overview bar, word wrap,
       next/previous match, separate highlighting for each search
-- [ ] Font and tab size of the viewer
+- [x] Letter size and tab width of the viewer
 - [x] Syntax colouring for source code
 - [x] Image gallery
-- [ ] Document preview with highlighted matches
+- [x] PDF pages as they look, with the matches marked
+- [ ] Such a preview for other documents (they are shown as text)
 - [x] A colour per search term (bold is not offered: the toolkit has no bold monospace face)
 - [x] Refine: run a new search within all results or only the selected ones (archive and mail entries included)
 - [x] Start a new search from a matched word, a matching line or the viewer's find text
-- [ ] Start a new search from any text selected with the mouse
+- [x] Start a new search from any text selected with the mouse (Ctrl+E)
 - [x] Back and forward through earlier searches without searching again
 - [x] Favourite searches with descriptions, tags and a filter
 - [x] Light and dark themes, with a choice of accent colour
@@ -182,7 +184,8 @@ That is part of the release work (see [ROADMAP.md](ROADMAP.md)), like the open i
 - [x] Command-line tool for scripted searches with every criterion, option and output format
 - [x] File-manager integration on Windows (Explorer) and Linux (Files, Dolphin, Nemo): "Search with Wedjat" for
       folders and drives, and file associations for saved searches, tabs and workspaces
-- [ ] File-manager integration on macOS (Finder; comes with the application bundle)
+- [ ] File-manager integration on macOS (a quick action for folders in Finder; built, not tried). Opening saved
+      searches from Finder is not possible yet
 - [ ] Optional replacement of the system search on Windows
 - [x] Sound and desktop notification when the first file is found and when a search ends
 - [x] Open a file at a line in an external editor, with presets for common editors

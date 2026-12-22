@@ -34,6 +34,10 @@ serde_json.workspace = true
 rfd.workspace = true
 notify-rust.workspace = true
 image.workspace = true
+arboard.workspace = true
+wedjat-walk.workspace = true
+wedjat-extract.workspace = true
+wedjat-pdf.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true

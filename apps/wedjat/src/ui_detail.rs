@@ -13,7 +13,7 @@ use crate::format;
 use crate::settings::Look;
 use crate::tab::{DetailTab, SearchTab};
 use crate::widgets::{self, Paint, highlighted};
-use egui::{RichText, ScrollArea, Sense, TextEdit, Ui};
+use egui::{RichText, ScrollArea, Sense, Ui};
 use std::collections::HashMap;
 use wedjat_core::MessageLevel;
 
@@ -34,7 +34,7 @@ pub fn show(app: &mut WedjatApp, ui: &mut Ui) {
         ui.label(RichText::new(title).heading());
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui
-                .add(egui::Button::new("✕").frame(false))
+                .add(egui::Button::new("✖").frame(false))
                 .on_hover_text("Close (clears the selection)")
                 .clicked()
             {
@@ -45,6 +45,11 @@ pub fn show(app: &mut WedjatApp, ui: &mut Ui) {
     ui.horizontal(|ui| {
         ui.selectable_value(&mut tab.detail, DetailTab::Matches, "Matches");
         ui.selectable_value(&mut tab.detail, DetailTab::Viewer, "Viewer");
+        if tab.focused().is_some_and(crate::pages::Pages::can_show) {
+            ui.selectable_value(&mut tab.detail, DetailTab::Pages, "Pages");
+        } else if tab.detail == DetailTab::Pages {
+            tab.detail = DetailTab::Matches;
+        }
         ui.selectable_value(&mut tab.detail, DetailTab::Gallery, "Gallery");
         ui.selectable_value(&mut tab.detail, DetailTab::Overview, "Overview");
     });
@@ -59,6 +64,12 @@ pub fn show(app: &mut WedjatApp, ui: &mut Ui) {
         }
         DetailTab::Matches => matches(tab, ui, look),
         DetailTab::Viewer => viewer(tab, ui, look),
+        DetailTab::Pages => {
+            if let Some(p) = &mut tab.pages {
+                p.show(ui);
+            }
+            None
+        }
         DetailTab::Gallery => {
             gallery(tab, ui);
             None
@@ -337,7 +348,7 @@ fn viewer(tab: &mut SearchTab, ui: &mut Ui, look: Look) -> Option<DetailAction> 
     ui.label(RichText::new(v.path.display().to_string()).weak());
     ui.horizontal(|ui| {
         ui.add(
-            TextEdit::singleline(&mut v.query)
+            crate::widgets::field(&mut v.query)
                 .hint_text("Find in this file")
                 .desired_width(160.0),
         );

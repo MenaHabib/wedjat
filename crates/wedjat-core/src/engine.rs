@@ -1803,7 +1803,12 @@ impl Worker<'_> {
                 if let Some(m) = self.match_text(matcher, job, text) {
                     return Some((m, Some(format.id())));
                 }
+                // Pictures can hold other descriptions than the ones that were read.
                 p.docs.raw_fallback
+                    || matches!(
+                        format,
+                        crate::documents::Reader::Builtin(crate::DocumentFormat::ImageMetadata)
+                    )
             }
             Err(e) => {
                 self.report(

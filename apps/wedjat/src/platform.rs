@@ -161,7 +161,7 @@ pub fn open_in_editor(template: &str, file: &Path, line: u64) -> Result<(), Stri
         })
         .collect();
     let Some((program, args)) = words.split_first() else {
-        return Err("no editor command is set (Tools → Settings)".into());
+        return Err("no editor command is set (Tools ➡ Settings)".into());
     };
     launch(Command::new(find_program(program)).args(args))
         .map_err(|e| format!("cannot start {program}: {e}"))
