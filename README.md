@@ -3,11 +3,16 @@
 **Wedjat** is a fast, cross-platform desktop tool for finding files by name, by content and by metadata, written in Rust.
 It is named after the wedjat, the ancient Egyptian Eye of Horus, whose name means "the whole one".
 
-> **Status: pre-alpha.** The search engine, the command-line tool, the desktop app and document reading (Office,
-> OpenDocument, PDF, RTF, EPUB, MOBI, OneNote, image metadata), archives and email, favourites, saved searches and
-> workspaces, exports, reports, printing, copying found files, indexing, text recognition (OCR), script filters,
-> converter programs, the C API and .NET wrapper, policies and portable mode work. The remaining features are on the
-> way. See [docs/ROADMAP.md](docs/ROADMAP.md).
+> **Status: beta.** All features planned for version 1.0 work, apart from a few listed in
+> [docs/ROADMAP.md](docs/ROADMAP.md). Windows and Linux come first; macOS follows.
+
+## Download
+
+Get Wedjat from the [releases page](https://github.com/MenaHabib/wedjat/releases): an installer or a ZIP file for Windows
+10 and 11, and `.deb`, `.rpm` and `.tar.gz` packages for Linux. Each release says which file is for whom.
+
+Windows shows a warning when you start the installer, because it has no paid signature: choose "More info", then "Run
+anyway". See [Verifying downloads](#verifying-downloads) for checking that a file is really from this project.
 
 ## Goals
 

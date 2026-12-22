@@ -1,25 +1,31 @@
 name: Release
 
-# Started by hand (Actions tab > Release > Run workflow) with a version tag such as v0.1.0:
-# builds every target. With "publish" switched on, it also signs the files and publishes a GitHub
-# Release for that tag; otherwise the files can only be downloaded from the run's page.
+# Started by hand (Actions tab > Release > Run workflow) with the version tag, such as v1.0.0:
+# tests, then builds the programs for Windows and Linux, and for macOS if that is switched on.
+# With "publish", it also signs the files and prepares a GitHub Release as a DRAFT: nobody else
+# sees it, and there is no tag, until the maintainer presses "Publish release" on its page.
+# Otherwise the files can only be downloaded from the run's page.
 #
 # Signing uses a GPG key owned by the maintainer, supplied through repository secrets
 # (Settings > Secrets and variables > Actions):
 #   RELEASE_GPG_PRIVATE_KEY  ASCII-armored private key (gpg --armor --export-secret-keys KEYID)
 #   RELEASE_GPG_PASSPHRASE   its passphrase (leave unset if the key has none)
-# Nothing is published without the key, or when a signature does not fit the public key in
-# docs/release-signing-key.asc. The actions used are fixed to exact commits, and no build cache is
-# used, so that nothing from another workflow can end up in a release.
+# The key is tried before anything is built, and has to fit docs/release-signing-key.asc. The
+# actions used are fixed to exact commits, and no build cache is used, so that nothing from
+# another workflow can end up in a release.
 
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to create, e.g. v0.1.0"
+        description: "Release tag, e.g. v1.0.0 (the version in Cargo.toml)"
         required: true
       publish:
-        description: "Publish the release (off: only build the files, for trying them)"
+        description: "Sign the files and prepare a draft release (off: only build them)"
+        type: boolean
+        default: false
+      macos:
+        description: "Also build for macOS"
         type: boolean
         default: false
 
@@ -34,9 +40,31 @@ env:
   RELEASE_TAG: ${{ inputs.tag }}
 
 jobs:
+  key:
+    name: Signing key
+    if: ${{ inputs.publish }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: The key is there and fits
+        env:
+          RELEASE_GPG_PRIVATE_KEY: ${{ secrets.RELEASE_GPG_PRIVATE_KEY }}
+          RELEASE_GPG_PASSPHRASE: ${{ secrets.RELEASE_GPG_PASSPHRASE }}
+        run: |
+          mkdir try
+          echo "a test" > try/file
+          packaging/sign.sh try
+
   check:
     name: Tag, lint and tests
+    needs: key
+    # Also when the key was not needed.
+    if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-latest
+    outputs:
+      targets: ${{ steps.targets.outputs.targets }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -54,6 +82,24 @@ jobs:
             echo "::error::the tag is $RELEASE_TAG, but Cargo.toml has version $version"
             exit 1
           fi
+      - name: There are release notes
+        run: packaging/notes.sh "${RELEASE_TAG#v}"
+      - name: What to build
+        id: targets
+        env:
+          MACOS: ${{ inputs.macos }}
+        run: |
+          # The oldest Ubuntu offered, so that the programs run on more systems.
+          jq -nc --argjson macos "$MACOS" '[
+            {target: "x86_64-pc-windows-msvc", os: "windows-latest"},
+            {target: "aarch64-pc-windows-msvc", os: "windows-latest"},
+            {target: "x86_64-unknown-linux-gnu", os: "ubuntu-22.04"},
+            {target: "aarch64-unknown-linux-gnu", os: "ubuntu-22.04-arm"},
+            (if $macos then
+              {target: "x86_64-apple-darwin", os: "macos-latest"},
+              {target: "aarch64-apple-darwin", os: "macos-latest"}
+            else empty end)
+          ]' | sed 's/^/targets=/' | tee -a "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
@@ -64,17 +110,11 @@ jobs:
   build:
     name: Build ${{ matrix.target }}
     needs: check
+    if: ${{ !cancelled() && needs.check.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # The oldest Ubuntu offered, so that the programs run on more systems.
-          - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }
-          - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm }
-          - { target: x86_64-pc-windows-msvc, os: windows-latest }
-          - { target: aarch64-pc-windows-msvc, os: windows-latest }
-          - { target: x86_64-apple-darwin, os: macos-latest }
-          - { target: aarch64-apple-darwin, os: macos-latest }
+        include: ${{ fromJSON(needs.check.outputs.targets) }}
     runs-on: ${{ matrix.os }}
     env:
       MACOSX_DEPLOYMENT_TARGET: "12.0"
@@ -135,6 +175,7 @@ jobs:
   installer:
     name: Windows installers
     needs: build
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -167,9 +208,9 @@ jobs:
           retention-days: 7
 
   publish:
-    name: Sign and publish
+    name: Sign and prepare the release
     needs: [build, installer]
-    if: ${{ inputs.publish }}
+    if: ${{ !cancelled() && inputs.publish && needs.build.result == 'success' && needs.installer.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -177,9 +218,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-          sparse-checkout: |
-            docs/release-signing-key.asc
-          sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: dist-*
@@ -189,36 +227,20 @@ jobs:
         working-directory: dist
         run: sha256sum -- * > SHA256SUMS && cat SHA256SUMS
       - name: Sign with maintainer GPG key
-        working-directory: dist
         env:
           RELEASE_GPG_PRIVATE_KEY: ${{ secrets.RELEASE_GPG_PRIVATE_KEY }}
           RELEASE_GPG_PASSPHRASE: ${{ secrets.RELEASE_GPG_PASSPHRASE }}
         run: |
-          set -euo pipefail
-          if [ -z "${RELEASE_GPG_PRIVATE_KEY}" ]; then
-            echo "::error::RELEASE_GPG_PRIVATE_KEY is not set; nothing is published unsigned."
-            exit 1
-          fi
-          export GNUPGHOME="$(mktemp -d)"
-          printf '%s\n' "$RELEASE_GPG_PRIVATE_KEY" | gpg --batch --import
-          for f in *; do
-            # Through a pipe: arguments can be seen by other programs.
-            printf '%s' "$RELEASE_GPG_PASSPHRASE" |
-              gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 \
-                  --armor --detach-sign --output "$f.asc" "$f"
-          done
-          rm -rf "$GNUPGHOME"
-          # The signatures must fit the public key that users have.
-          export GNUPGHOME="$(mktemp -d)"
-          gpg --batch --import ../docs/release-signing-key.asc
-          for f in *.asc; do gpg --batch --verify "$f" "${f%.asc}"; done
-          cp ../docs/release-signing-key.asc wedjat-release-public-key.asc
-          rm -rf "$GNUPGHOME"
-      - name: Publish GitHub Release
+          packaging/sign.sh dist
+          cp docs/release-signing-key.asc dist/wedjat-release-public-key.asc
+      - name: Release notes
+        run: packaging/notes.sh "${RELEASE_TAG#v}" dist > notes.md
+      - name: Prepare a draft of the GitHub Release
         uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3
         with:
           tag_name: ${{ inputs.tag }}
           target_commitish: ${{ github.sha }}
           files: dist/*
-          generate_release_notes: true
+          body_path: notes.md
+          draft: true
           prerelease: ${{ contains(inputs.tag, '-') }}

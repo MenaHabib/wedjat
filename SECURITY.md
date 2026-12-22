@@ -17,4 +17,4 @@ or reading outside the locations being searched are all in scope.
 
 ## Supported versions
 
-Wedjat is pre-release. Security fixes go into the latest release only.
+Security fixes go into the latest release only.

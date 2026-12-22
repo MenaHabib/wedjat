@@ -27,7 +27,7 @@ exclude = ["vendor"]
 outlook-pst = { path = "vendor/outlook-pst" }
 
 [workspace.package]
-version = "0.1.0"
+version = "1.0.0-beta.1"
 edition = "2024"
 rust-version = "1.98"
 license = "AGPL-3.0-only"
@@ -36,20 +36,20 @@ repository = "https://github.com/MenaHabib/wedjat"
 readme = "README.md"
 
 [workspace.dependencies]
-wedjat-expr = { path = "crates/wedjat-expr", version = "0.1.0" }
-wedjat-match = { path = "crates/wedjat-match", version = "0.1.0" }
-wedjat-walk = { path = "crates/wedjat-walk", version = "0.1.0" }
-wedjat-extract = { path = "crates/wedjat-extract", version = "0.1.0" }
-wedjat-cache = { path = "crates/wedjat-cache", version = "0.1.0" }
-wedjat-container = { path = "crates/wedjat-container", version = "0.1.0" }
-wedjat-core = { path = "crates/wedjat-core", version = "0.1.0" }
-wedjat-report = { path = "crates/wedjat-report", version = "0.1.0" }
-wedjat-index = { path = "crates/wedjat-index", version = "0.1.0" }
-wedjat-ocr = { path = "crates/wedjat-ocr", version = "0.1.0" }
-wedjat-pdf = { path = "crates/wedjat-pdf", version = "0.1.0" }
-wedjat-script = { path = "crates/wedjat-script", version = "0.1.0" }
-wedjat-cli = { path = "apps/wedjat-cli", version = "0.1.0" }
-wedjat-mtp = { path = "crates/wedjat-mtp", version = "0.1.0" }
+wedjat-expr = { path = "crates/wedjat-expr", version = "1.0.0-beta.1" }
+wedjat-match = { path = "crates/wedjat-match", version = "1.0.0-beta.1" }
+wedjat-walk = { path = "crates/wedjat-walk", version = "1.0.0-beta.1" }
+wedjat-extract = { path = "crates/wedjat-extract", version = "1.0.0-beta.1" }
+wedjat-cache = { path = "crates/wedjat-cache", version = "1.0.0-beta.1" }
+wedjat-container = { path = "crates/wedjat-container", version = "1.0.0-beta.1" }
+wedjat-core = { path = "crates/wedjat-core", version = "1.0.0-beta.1" }
+wedjat-report = { path = "crates/wedjat-report", version = "1.0.0-beta.1" }
+wedjat-index = { path = "crates/wedjat-index", version = "1.0.0-beta.1" }
+wedjat-ocr = { path = "crates/wedjat-ocr", version = "1.0.0-beta.1" }
+wedjat-pdf = { path = "crates/wedjat-pdf", version = "1.0.0-beta.1" }
+wedjat-script = { path = "crates/wedjat-script", version = "1.0.0-beta.1" }
+wedjat-cli = { path = "apps/wedjat-cli", version = "1.0.0-beta.1" }
+wedjat-mtp = { path = "crates/wedjat-mtp", version = "1.0.0-beta.1" }
 regex = "1.13"
 rustix = { version = "1.1", features = ["process"] }
 fancy-regex = "0.21"

@@ -78,8 +78,9 @@ tests pass on Windows, macOS and Linux.
   - [ ] Decisions about what is still open in [FEATURES.md](FEATURES.md): build it or leave it for later
   - [x] Installers and packages (`packaging/`), with the licences of all libraries
   - [x] Trial of the release workflow for Windows and Linux, Intel/AMD and ARM (2026-12-22, nothing published)
-  - [ ] The same for macOS, put off for now: the disk images have never been built. The workflow makes the Windows
-    installers and publishes only after all builds, those for macOS included
+  - [ ] The first beta, for Windows and Linux: set the signing secrets, run the release workflow with "publish", read the
+    draft and publish it. A new version is set with `packaging/version.py`, and needs its part in `CHANGELOG.md`
+  - [ ] macOS, put off for now: the disk images have never been built. The release workflow has a switch for it
   - [x] [User guide](GUIDE.md)
   - [x] **Icon: the Eye of Horus in pixel art,** drawn by hand in three sizes (`apps/wedjat/src/icon.rs`) and only
     ever enlarged in whole steps. In the app the eye stands alone in the accent colour; the application icon is gold on
