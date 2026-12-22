@@ -19,6 +19,11 @@ members = [
     "apps/wedjat-reader",
     "apps/wedjat-idx",
 ]
+exclude = ["vendor"]
+
+# See vendor/outlook-pst/CHANGES.md.
+[patch.crates-io]
+outlook-pst = { path = "vendor/outlook-pst" }
 
 [workspace.package]
 version = "0.1.0"

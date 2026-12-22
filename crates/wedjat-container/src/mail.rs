@@ -13,6 +13,7 @@
 
 use crate::{Item, Options};
 use encoding_rs::{UTF_16LE, WINDOWS_1252};
+use std::collections::HashSet;
 use std::io::{Cursor, Read};
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -26,6 +27,21 @@ struct Mail {
     date: Option<SystemTime>,
     body: String,
     attachments: Vec<(String, Vec<u8>)>,
+}
+
+impl Mail {
+    /// The main headers followed by the body.
+    fn text(&self) -> String {
+        let mut text = format!("Subject: {}\n", self.subject);
+        for (label, value) in [("From", &self.from), ("To", &self.to), ("Cc", &self.cc)] {
+            if !value.is_empty() {
+                text.push_str(&format!("{label}: {value}\n"));
+            }
+        }
+        text.push('\n');
+        text.push_str(&self.body);
+        text
+    }
 }
 
 fn clean_name(s: &str) -> String {
@@ -53,18 +69,26 @@ fn filetime_to_system(ft: i64) -> Option<SystemTime> {
     Some(UNIX_EPOCH + Duration::from_nanos(nanos))
 }
 
+/// Adds a number to a name that another attachment of the message has already: entries are found
+/// again by their names.
+fn distinct(name: String, used: &mut HashSet<String>) -> String {
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 => name.split_at(i),
+        _ => (name.as_str(), ""),
+    };
+    let mut free = name.clone();
+    let mut n = 2;
+    while !used.insert(free.to_lowercase()) {
+        free = format!("{stem} ({n}){ext}");
+        n += 1;
+    }
+    free
+}
+
 /// Emits the message item and its children. Returns false when the visitor asked to stop.
 fn emit(mail: Mail, inner: String, opts: &Options, visit: &mut dyn FnMut(Item) -> bool) -> bool {
     let subject = clean_name(&mail.subject);
-    let mut text = String::new();
-    text.push_str(&format!("Subject: {}\n", mail.subject));
-    for (label, value) in [("From", &mail.from), ("To", &mail.to), ("Cc", &mail.cc)] {
-        if !value.is_empty() {
-            text.push_str(&format!("{label}: {value}\n"));
-        }
-    }
-    text.push('\n');
-    text.push_str(&mail.body);
+    let text = mail.text();
     let message = Item {
         inner: inner.clone(),
         name: subject.clone(),
@@ -96,12 +120,14 @@ fn emit(mail: Mail, inner: String, opts: &Options, visit: &mut dyn FnMut(Item) -
         }
     }
     if opts.attachments {
+        let mut used = HashSet::new();
         for (i, (name, data)) in mail.attachments.into_iter().enumerate() {
             let file = if name.trim().is_empty() {
                 format!("attachment-{}", i + 1)
             } else {
                 clean_name(&name)
             };
+            let file = distinct(file, &mut used);
             let shown = if opts.prefix_attachment_names {
                 format!("{subject} - {file}")
             } else {
@@ -328,15 +354,20 @@ pub fn msg(
 }
 
 // ---------------------------------------------------------------------------------------
-// PST: mail stores. Messages, contacts and appointments are read with their text; attachments
-// are not available from PST stores yet.
+// PST: mail stores. Messages, contacts and appointments are read with their text and
+// attachments; an attached message becomes an attachment holding its text.
 
 pub fn pst(path: &Path, opts: &Options, visit: &mut dyn FnMut(Item) -> bool) -> Result<(), String> {
     use outlook_pst::ltp::prop_context::PropertyValue;
+    use outlook_pst::messaging::attachment::AttachmentData;
     use outlook_pst::messaging::folder::Folder;
+    use outlook_pst::messaging::message::Message;
     use outlook_pst::messaging::store::Store;
     use outlook_pst::ndb::node_id::NodeId;
     use std::rc::Rc;
+
+    /// How deep messages attached to messages are followed.
+    const MAX_DEPTH: usize = 5;
 
     fn text(v: Option<&PropertyValue>) -> String {
         let s = match v {
@@ -349,6 +380,92 @@ pub fn pst(path: &Path, opts: &Options, visit: &mut dyn FnMut(Item) -> bool) -> 
             Some(rest) => rest.chars().skip(1).collect(),
             None => s,
         }
+    }
+
+    /// The headers and text of a message, without its attachments.
+    fn mail(message: &dyn Message, opts: &Options) -> Mail {
+        let p = message.properties();
+        let mut body = text(p.get(0x1000));
+        if body.trim().is_empty()
+            && let Some(PropertyValue::Binary(b)) = p.get(0x1013)
+        {
+            let encoding = match p.get(0x3FDE) {
+                Some(PropertyValue::Integer32(n)) => wedjat_extract::code_page(i64::from(*n)),
+                _ => None,
+            };
+            let html = encoding.unwrap_or(encoding_rs::UTF_8).decode(b.buffer()).0;
+            body = if opts.strip_html {
+                wedjat_extract::html_to_text(&html)
+            } else {
+                html.into_owned()
+            };
+        }
+        let mut subject = text(p.get(0x0037));
+        if subject.is_empty() {
+            subject = text(p.get(0x3001));
+        }
+        let date = match p.get(0x0E06).or_else(|| p.get(0x0039)) {
+            Some(PropertyValue::Time(t)) => filetime_to_system(*t),
+            _ => None,
+        };
+        Mail {
+            from: text(p.get(0x0C1A)),
+            to: text(p.get(0x0E04)),
+            cc: text(p.get(0x0E03)),
+            date,
+            body,
+            attachments: Vec::new(),
+            subject,
+        }
+    }
+
+    /// Collects the names and contents of a message's attachments. Those of attached messages
+    /// get the message's name in front. Returns how many could not be read.
+    fn attachments(
+        message: &Rc<dyn Message>,
+        prefix: &str,
+        depth: usize,
+        opts: &Options,
+        out: &mut Vec<(String, Vec<u8>)>,
+    ) -> usize {
+        let Some(table) = message.attachment_table() else {
+            return 0;
+        };
+        let mut unreadable = 0;
+        for id in table.rows_matrix().map(|r| u32::from(r.id())) {
+            let Ok(a) = message.clone().open_attachment(NodeId::from(id)) else {
+                unreadable += 1;
+                continue;
+            };
+            let p = a.properties();
+            // The long file name, the short one, or the display name.
+            let name = [0x3707, 0x3704, 0x3001]
+                .iter()
+                .map(|&id| text(p.get(id)))
+                .find(|s| !s.is_empty())
+                .unwrap_or_default();
+            match a.data() {
+                Some(AttachmentData::Binary(b)) => {
+                    out.push((format!("{prefix}{name}"), b.buffer().to_vec()));
+                }
+                Some(AttachmentData::Message(m)) => {
+                    let attached = mail(&**m, opts);
+                    let name = match (name.is_empty(), attached.subject.is_empty()) {
+                        (false, _) => name,
+                        (true, false) => attached.subject.clone(),
+                        (true, true) => format!("message-{}", out.len() + 1),
+                    };
+                    out.push((format!("{prefix}{name}.txt"), attached.text().into_bytes()));
+                    if depth < MAX_DEPTH {
+                        let inner = format!("{prefix}{name} - ");
+                        unreadable += attachments(m, &inner, depth + 1, opts, out);
+                    }
+                }
+                // Links to files elsewhere have no contents.
+                None => {}
+            }
+        }
+        unreadable
     }
 
     struct Walk<'a> {
@@ -375,36 +492,12 @@ pub fn pst(path: &Path, opts: &Options, visit: &mut dyn FnMut(Item) -> bool) -> 
                         self.unreadable += 1;
                         continue;
                     };
-                    let p = message.properties();
-                    let mut body = text(p.get(0x1000));
-                    if body.trim().is_empty()
-                        && let Some(PropertyValue::Binary(b)) = p.get(0x1013)
-                    {
-                        let html = String::from_utf8_lossy(b.buffer());
-                        body = if self.opts.strip_html {
-                            wedjat_extract::html_to_text(&html)
-                        } else {
-                            html.into_owned()
-                        };
+                    let mut mail = mail(&*message, self.opts);
+                    if self.opts.attachments {
+                        self.unreadable +=
+                            attachments(&message, "", 0, self.opts, &mut mail.attachments);
                     }
-                    let mut subject = text(p.get(0x0037));
-                    if subject.is_empty() {
-                        subject = text(p.get(0x3001));
-                    }
-                    let date = match p.get(0x0E06).or_else(|| p.get(0x0039)) {
-                        Some(PropertyValue::Time(t)) => filetime_to_system(*t),
-                        _ => None,
-                    };
                     self.count += 1;
-                    let mail = Mail {
-                        from: text(p.get(0x0C1A)),
-                        to: text(p.get(0x0E04)),
-                        cc: text(p.get(0x0E03)),
-                        date,
-                        body,
-                        attachments: Vec::new(),
-                        subject,
-                    };
                     let inner = format!("{prefix}{:05} {}", self.count, clean_name(&mail.subject));
                     if !emit(mail, inner, self.opts, visit) {
                         return false;
@@ -443,7 +536,16 @@ pub fn pst(path: &Path, opts: &Options, visit: &mut dyn FnMut(Item) -> bool) -> 
         }
     }
 
-    let store = outlook_pst::open_store(path).map_err(|e| format!("cannot open PST store: {e}"))?;
+    let store = outlook_pst::open_store(path).map_err(|e| {
+        let mut head = [0u8; 12];
+        let known = std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut head));
+        if known.is_ok() && head.starts_with(b"!BDN") && head[10] == 36 {
+            return "this offline copy (OST) has a newer format that cannot be read; export the \
+                    mailbox to a PST file to search it"
+                .to_string();
+        }
+        format!("cannot open PST store: {e}")
+    })?;
     let root_id = store
         .properties()
         .ipm_sub_tree_entry_id()
@@ -466,6 +568,14 @@ pub fn pst(path: &Path, opts: &Options, visit: &mut dyn FnMut(Item) -> bool) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attachments_with_the_same_name() {
+        let mut used = HashSet::new();
+        let names =
+            ["a.txt", "A.txt", "b", "a.txt", "b"].map(|n| distinct(n.to_string(), &mut used));
+        assert_eq!(names, ["a.txt", "A (2).txt", "b", "a (3).txt", "b (2)"]);
+    }
 
     const EML: &str = "From: Ana <ana@example.com>\r\nTo: Bo <bo@example.com>\r\nSubject: Quarterly figures\r\n\
 Date: Tue, 1 Oct 2024 10:00:00 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b\"\r\n\r\n\

@@ -61,7 +61,7 @@ A tick means that the milestone's main work is built. What is still open is name
   text with highlights in the viewer; image gallery. Still to come: a page-accurate PDF reader based on pdfium, and
   previews that keep the original document layout.
 - [x] **M4 Archives + email:** archives as virtual folders, copying out of archives, PST/MSG/EML/MBOX with attachments.
-  Still open: dragging items out of archives, PST attachments, mail-client profile discovery.
+  Still open: dragging items out of archives, mail-client profile discovery, newer OST files.
 - [x] **M5 Productivity:** favourites, back/forward through searches, refining within results, saved tabs,
   assistants, term colours, syntax colouring, themes. Still open: a new search from text selected with the mouse.
 - [x] **M6 Output:** export formats and encodings, XSLT, the reports, printing and preview, copying found files.

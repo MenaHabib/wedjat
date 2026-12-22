@@ -101,8 +101,9 @@ That is part of the release work (see [ROADMAP.md](ROADMAP.md)), like the open i
 - [x] ZIP/JAR, 7Z, TAR, GZ, BZ2, XZ browsed like folders; choice of active archive types; archives inside archives
 - [x] Open, view and save a copy of found items inside archives and mail files
 - [ ] Drag found items out of archives
-- [x] PST mail stores (mail, contacts, calendar) without the mail client installed
-- [ ] Attachments of PST messages
+- [x] PST mail stores (mail, contacts, calendar) without the mail client installed, with attachments, attached
+      messages and the attachments of those
+- [ ] Offline copies (OST) in the newer format of Outlook 2013 and later; older ones are read like PST
 - [x] MSG, EML and MBOX mailboxes (MBOX also recognised by its `.msf` summary file)
 - [ ] Finding mailboxes through mail-client profile folders
 - [x] Attachments as child items; options for naming, a separate body-text item and stripping HTML
