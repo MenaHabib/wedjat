@@ -1,7 +1,8 @@
 name: Release
 
 # Started by hand (Actions tab > Release > Run workflow) with a version tag such as v0.1.0:
-# builds every target, signs the artifacts and publishes a GitHub Release for that tag.
+# builds every target. With "publish" switched on, it also signs the files and publishes a GitHub
+# Release for that tag; otherwise the files can only be downloaded from the run's page.
 #
 # Signing uses a GPG key owned by the maintainer, supplied through repository secrets
 # (Settings > Secrets and variables > Actions):
@@ -17,6 +18,10 @@ on:
       tag:
         description: "Release tag to create, e.g. v0.1.0"
         required: true
+      publish:
+        description: "Publish the release (off: only build the files, for trying them)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -151,6 +156,7 @@ jobs:
   publish:
     name: Sign and publish
     needs: [build, installer]
+    if: ${{ inputs.publish }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
