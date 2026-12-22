@@ -9,7 +9,11 @@ use std::{
 use tracing::error;
 
 use super::{block_id::*, block_ref::*, byte_index::*, node_id::*, page::*, read_write::*, *};
-use crate::{AnsiPstFile, PstFile, PstFileReadWriteBlockBTree, PstReader, UnicodePstFile};
+use crate::{
+    crc::compute_crc,
+    encode::{cyclic, permute},
+    AnsiPstFile, PstFile, PstFileReadWriteBlockBTree, PstReader, UnicodePstFile,
+};
 
 pub const MAX_BLOCK_SIZE: u16 = 8192;
 
@@ -17,6 +21,81 @@ pub const fn block_size(size: u16) -> u16 {
     assert!(size > 0);
     assert!(size <= MAX_BLOCK_SIZE);
     size.div_ceil(64) * 64
+}
+
+/// Wedjat: the most data in a block of a file with large pages.
+pub const MAX_LARGE_BLOCK_DATA: u16 = 65512;
+
+/// Wedjat: the size on disk of a block with `size` bytes of data and its trailer.
+fn small_block_size(size: u16, trailer: u16) -> io::Result<u16> {
+    match size.checked_add(trailer) {
+        Some(all) if size > 0 && all <= MAX_BLOCK_SIZE => Ok(block_size(all)),
+        _ => Err(NdbError::InvalidBlockSize(size).into()),
+    }
+}
+
+/// Wedjat: reads a block of a file with large pages, where the reader stands: `size` bytes of
+/// data, unused bytes up to a multiple of 512, and a trailer of 24 bytes that begins like the one
+/// of small blocks. The data is compressed if the trailer names another size for it.
+fn read_large_block<R, Trailer>(f: &mut R, size: u16) -> io::Result<(Vec<u8>, Trailer)>
+where
+    R: PstReader,
+    Trailer: BlockTrailerReadWrite,
+{
+    const TRAILER: usize = 24;
+
+    if !(1..=MAX_LARGE_BLOCK_DATA).contains(&size) {
+        return Err(NdbError::InvalidBlockSize(size).into());
+    }
+    let size = usize::from(size);
+    let mut data = vec![0_u8; (size + TRAILER).div_ceil(512) * 512];
+    f.read_exact(&mut data)?;
+
+    let end = data.split_off(data.len() - TRAILER);
+    data.truncate(size);
+    let trailer = Trailer::read(&mut end.as_slice())?;
+    if usize::from(trailer.size()) != size {
+        return Err(NdbError::InvalidBlockSize(trailer.size()).into());
+    }
+    let crc = compute_crc(0, &data);
+    if crc != trailer.crc() {
+        return Err(NdbError::InvalidBlockCrc(crc).into());
+    }
+
+    let full_size = u16::from_le_bytes([end[18], end[19]]);
+    if usize::from(full_size) != size {
+        let mut full = Vec::with_capacity(usize::from(full_size));
+        flate2::read::ZlibDecoder::new(data.as_slice())
+            .take(u64::from(full_size) + 1)
+            .read_to_end(&mut full)?;
+        if full.len() != usize::from(full_size) {
+            return Err(NdbError::InvalidBlockSize(full_size).into());
+        }
+        data = full;
+    }
+    Ok((data, trailer))
+}
+
+/// Wedjat: the entries of a tree block in the data of a large block.
+fn large_tree_block<Tree>(data: &[u8], header: Tree::Header, trailer: Tree::Trailer) -> io::Result<Tree>
+where
+    Tree: IntermediateTreeBlockReadWrite,
+    Tree::Header: IntermediateTreeHeaderReadWrite,
+    Tree::Entry: IntermediateTreeEntryReadWrite,
+    Tree::Trailer: BlockTrailerReadWrite,
+{
+    trailer.verify_block_id(true)?;
+    let count = header.entry_count();
+    let mut rest = data
+        .get(usize::from(Tree::Header::HEADER_SIZE)..)
+        .unwrap_or_default();
+    if usize::from(count) * usize::from(Tree::Entry::ENTRY_SIZE) > rest.len() {
+        return Err(NdbError::InvalidInternalBlockEntryCount(count).into());
+    }
+    let entries = (0..count)
+        .map(|_| Tree::Entry::read(&mut rest))
+        .collect::<io::Result<Vec<_>>>()?;
+    Ok(Tree::new(header, entries, trailer)?)
 }
 
 /// [BLOCKTRAILER](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-pst/a14943ef-70c2-403f-898c-5bc3747117e1)
@@ -41,7 +120,7 @@ pub struct UnicodeBlockTrailer {
 
 impl UnicodeBlockTrailer {
     pub fn new(size: u16, signature: u16, crc: u32, block_id: UnicodeBlockId) -> NdbResult<Self> {
-        if !(1..=(MAX_BLOCK_SIZE - Self::SIZE)).contains(&size) {
+        if !(1..=MAX_LARGE_BLOCK_DATA).contains(&size) {
             return Err(NdbError::InvalidBlockSize(size));
         }
 
@@ -96,7 +175,7 @@ impl BlockTrailerReadWrite for UnicodeBlockTrailer {
 
     fn read(f: &mut dyn Read) -> io::Result<Self> {
         let size = f.read_u16::<LittleEndian>()?;
-        if !(1..=(MAX_BLOCK_SIZE - Self::SIZE)).contains(&size) {
+        if !(1..=MAX_LARGE_BLOCK_DATA).contains(&size) {
             return Err(NdbError::InvalidBlockSize(size).into());
         }
 
@@ -611,9 +690,30 @@ where
     {
         f.seek(SeekFrom::Start(block.block().index().index().into()))?;
 
-        let block_size = block_size(
-            block.size() + <<Pst as PstFile>::BlockTrailer as BlockTrailerReadWrite>::SIZE,
-        );
+        if f.large_pages() {
+            let (mut data, trailer) = read_large_block(f, block.size())?;
+            if block.block().block().is_internal() {
+                let header = DataTreeBlockHeader::read(&mut data.as_slice())?;
+                let block = large_tree_block(&data, header, trailer)?;
+                return Ok(Self::Intermediate(Box::new(block)));
+            }
+            trailer.verify_block_id(false)?;
+            match encoding {
+                NdbCryptMethod::Cyclic => {
+                    cyclic::encode_decode_block(&mut data, trailer.cyclic_key());
+                }
+                NdbCryptMethod::Permute => permute::decode_block(&mut data),
+                _ => {}
+            }
+            let block =
+                <<Pst as PstFile>::DataBlock as BlockReadWrite>::new(encoding, data, trailer)?;
+            return Ok(Self::Leaf(Box::new(block)));
+        }
+
+        let block_size = small_block_size(
+            block.size(),
+            <<Pst as PstFile>::BlockTrailer as BlockTrailerReadWrite>::SIZE,
+        )?;
         let mut data = vec![0; block_size as usize];
         f.read_exact(&mut data)?;
         let mut cursor = Cursor::new(data);
@@ -1357,9 +1457,22 @@ where
     ) -> io::Result<Self> {
         f.seek(SeekFrom::Start(block.block().index().index().into()))?;
 
-        let block_size = block_size(
-            block.size() + <<Pst as PstFile>::BlockTrailer as BlockTrailerReadWrite>::SIZE,
-        );
+        if f.large_pages() {
+            let (data, trailer) = read_large_block(f, block.size())?;
+            let header = <<Pst as PstFile>::SubNodeTreeBlockHeader as IntermediateTreeHeaderReadWrite>::read(
+                &mut data.as_slice(),
+            )?;
+            return Ok(if header.level() > 0 {
+                Self::Intermediate(Box::new(large_tree_block(&data, header, trailer)?))
+            } else {
+                Self::Leaf(Box::new(large_tree_block(&data, header, trailer)?))
+            });
+        }
+
+        let block_size = small_block_size(
+            block.size(),
+            <<Pst as PstFile>::BlockTrailer as BlockTrailerReadWrite>::SIZE,
+        )?;
         let mut data = vec![0; block_size as usize];
         f.read_exact(&mut data)?;
         let mut cursor = Cursor::new(data);

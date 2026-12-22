@@ -32,21 +32,64 @@ fn type_combo(ui: &mut Ui, id: &str, value: &mut ExprType, choices: &[ExprType])
         });
 }
 
-/// A text field with an optional "…" button and a recent-values menu, filling `width`.
-/// Returns (enter pressed, "…" clicked).
+/// What was asked for in the field for the folders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Folders {
+    /// Choose with the system's window. A single folder in the field is replaced.
+    Choose,
+    /// Add to those in the field.
+    Add,
+    /// Open the list.
+    Edit,
+}
+
+/// Asks for folders with the system's window and puts them into `locations`.
+fn choose_folders(locations: &mut String, add: bool) {
+    use wedjat_expr::locations::{LocationEntry, parse, quote};
+    let present = parse(locations);
+    let mut dialog = rfd::FileDialog::new().set_title("Choose folders to search");
+    if let Some(LocationEntry::Path(p)) = present.first()
+        && std::path::Path::new(p).is_dir()
+    {
+        dialog = dialog.set_directory(p);
+    }
+    let Some(chosen) = dialog.pick_folders() else {
+        return;
+    };
+    let chosen: Vec<String> = chosen
+        .iter()
+        .map(|p| quote(&p.display().to_string()))
+        .collect();
+    // Filters and further folders in the field are never thrown away.
+    let replace = !add && matches!(present.as_slice(), [] | [LocationEntry::Path(_)]);
+    let mut all: Vec<String> = if replace {
+        Vec::new()
+    } else {
+        wedjat_expr::split::split_outside_quotes(locations, ';')
+    };
+    for c in chosen {
+        if !all.contains(&c) {
+            all.push(c);
+        }
+    }
+    *locations = all.join(";");
+}
+
+/// A text field with a recent-values menu, filling `width`; for folders also with a "…" button.
+/// Returns whether Enter was pressed, and what was asked for the folders.
 fn input(
     ui: &mut Ui,
     value: &mut String,
     hint: &str,
     recent: &[String],
     width: f32,
-    with_editor: bool,
-) -> (bool, bool) {
+    folders: bool,
+) -> (bool, Option<Folders>) {
     let mut enter = false;
-    let mut editor = false;
+    let mut asked = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        let buttons = if with_editor { 2.0 } else { 1.0 };
+        let buttons = if folders { 2.0 } else { 1.0 };
         // With the gap before it, and room for the widest symbol.
         let field = (width - buttons * 37.0).max(80.0);
         let resp = ui.add(
@@ -55,12 +98,26 @@ fn input(
                 .desired_width(field),
         );
         enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-        if with_editor && ui.button("…").on_hover_text("Edit as a list").clicked() {
-            editor = true;
+        if folders && ui.button("…").on_hover_text("Choose folders").clicked() {
+            asked = Some(Folders::Choose);
         }
-        ui.add_enabled_ui(!recent.is_empty(), |ui| {
+        ui.add_enabled_ui(folders || !recent.is_empty(), |ui| {
             ui.menu_button("⏷", |ui| {
                 ui.set_max_width(460.0);
+                if folders {
+                    for (label, what) in [
+                        ("Add more folders…", Folders::Add),
+                        ("Edit as a list…", Folders::Edit),
+                    ] {
+                        if ui.button(label).clicked() {
+                            asked = Some(what);
+                            ui.close();
+                        }
+                    }
+                    if !recent.is_empty() {
+                        ui.separator();
+                    }
+                }
                 for item in recent {
                     if ui.button(item).clicked() {
                         *value = item.clone();
@@ -69,10 +126,14 @@ fn input(
                 }
             })
             .response
-            .on_hover_text("Recent values");
+            .on_hover_text(if folders {
+                "More choices and recent folders"
+            } else {
+                "Recent values"
+            });
         });
     });
-    (enter, editor)
+    (enter, asked)
 }
 
 /// The search bar across the top of the window.
@@ -135,7 +196,7 @@ pub fn search_bar(app: &mut WedjatApp, ui: &mut Ui) {
                         ui.checkbox(&mut f.subfolders, RichText::new("Subfolders").small());
                     });
                 });
-                let (enter, editor) = input(
+                let (enter, asked) = input(
                     ui,
                     &mut f.locations,
                     "folders separated by ;",
@@ -144,7 +205,11 @@ pub fn search_bar(app: &mut WedjatApp, ui: &mut Ui) {
                     true,
                 );
                 start |= enter;
-                open_editor |= editor;
+                match asked {
+                    Some(Folders::Edit) => open_editor = true,
+                    Some(what) => choose_folders(&mut f.locations, what == Folders::Add),
+                    None => {}
+                }
             });
             ui.vertical(|ui| {
                 // The same two rows as in the other columns.
@@ -318,12 +383,7 @@ fn tri_combo(ui: &mut Ui, label: &str, value: &mut Tri) {
 fn date_row(ui: &mut Ui, label: &str, value: &mut String) {
     crate::widgets::row_label(ui, label);
     ui.vertical(|ui| {
-        ui.add(
-            crate::widgets::field(value)
-                .hint_text("any time")
-                .desired_width(170.0),
-        )
-        .on_hover_text("A date (2026-12-21), or for example: today -7 days, start of month");
+        crate::ui_date::date_field(ui, label, value, 150.0);
         match date_preview(value) {
             Some(Ok(v)) => {
                 ui.label(RichText::new(format!("= {v}")).small().weak());
@@ -350,7 +410,10 @@ pub fn options_drawer(app: &mut WedjatApp, ui: &mut Ui) {
     let probe = &mut app.ocr_probe;
     let script_check = &mut app.script_check;
     let f = &mut app.tabs[app.active].form;
-    egui::ScrollArea::vertical().show(ui, |ui| {
+    let drawer = egui::ScrollArea::vertical().auto_shrink([false, false]);
+    drawer.show(ui, |ui| {
+        // Nothing below the scroll bar.
+        ui.set_max_width(ui.available_width() - 12.0);
         ui.add_space(6.0);
         ui.heading("Options");
         ui.add_space(4.0);

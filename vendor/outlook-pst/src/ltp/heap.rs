@@ -45,6 +45,18 @@ impl HeapId {
     pub fn block_index(&self) -> u16 {
         (self.0.index() >> 11) as u16
     }
+
+    /// Wedjat: the block and the position in it. Files with large pages have room for more
+    /// positions: 14 bits, and 13 for the block.
+    fn place(&self, large: bool) -> LtpResult<(u16, u16)> {
+        if !large {
+            return Ok((self.block_index(), self.index()?));
+        }
+        let value = self.0.index();
+        let index = (value & 0x3FFF) as u16;
+        let index = index.checked_sub(1).ok_or(LtpError::InvalidHeapIndex(index))?;
+        Ok(((value >> 14) as u16, index))
+    }
 }
 
 impl HeapIdReadWrite for HeapId {
@@ -513,6 +525,8 @@ where
     Pst: PstFile,
 {
     data: Vec<<Pst as PstFile>::DataBlock>,
+    /// Wedjat: see [`PstReader::large_pages`].
+    large: bool,
 }
 
 impl<Pst> HeapNodeInner<Pst>
@@ -558,7 +572,10 @@ where
             )?
             .collect();
 
-        Ok(Self { data })
+        Ok(Self {
+            data,
+            large: f.large_pages(),
+        })
     }
 
     fn header(&self) -> io::Result<HeapNodeHeader> {
@@ -572,7 +589,7 @@ where
     where
         <Pst as PstFile>::DataBlock: 'a,
     {
-        let block_index = heap_id.block_index();
+        let (block_index, index) = heap_id.place(self.large)?;
         let block = self
             .data
             .get(block_index as usize)
@@ -600,7 +617,6 @@ where
         let page_map = HeapNodePageMap::read(&mut cursor)?;
         let allocations = page_map.allocations();
 
-        let index = heap_id.index()?;
         if index as usize >= allocations.len() {
             return Err(LtpError::HeapAllocIndexNotFound(index).into());
         }
@@ -608,7 +624,10 @@ where
         let alloc = &allocations[index as usize];
         let start = alloc.offset() as usize;
         let end = start + alloc.size() as usize;
-        Ok(&block[start..end])
+        // Wedjat: an error instead of a panic for damaged files.
+        block
+            .get(start..end)
+            .ok_or_else(|| LtpError::HeapAllocIndexNotFound(index).into())
     }
 }
 

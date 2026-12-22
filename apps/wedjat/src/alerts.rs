@@ -113,6 +113,11 @@ pub fn notify(title: &str, body: &str) {
         // Known once the menu entries are added (see `shell`).
         #[cfg(not(any(windows, target_os = "macos")))]
         n.icon("wedjat");
+        // Without a name known to Windows, it would name another program as the sender.
+        #[cfg(windows)]
+        if crate::shell::register_sender().is_ok() {
+            n.app_id(crate::shell::SENDER);
+        }
         let _ = n.show();
     });
 }

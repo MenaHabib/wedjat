@@ -144,9 +144,46 @@ where
     }
 }
 
-pub trait PstReader: Read + Seek {}
+pub trait PstReader: Read + Seek {
+    /// Wedjat: whether the file has pages of 4096 bytes and compressed blocks of up to 64 KB, the
+    /// format of offline copies (OST) since Outlook 2013.
+    fn large_pages(&self) -> bool {
+        false
+    }
+}
 
-impl<T> PstReader for T where T: Read + Seek {}
+impl PstReader for File {}
+
+impl<T: Read + Seek> PstReader for io::BufReader<T> {}
+
+impl<T: AsRef<[u8]>> PstReader for io::Cursor<T> {}
+
+impl<T: PstReader + ?Sized> PstReader for Box<T> {
+    fn large_pages(&self) -> bool {
+        (**self).large_pages()
+    }
+}
+
+/// Wedjat: a file with large pages, see [`PstReader::large_pages`].
+struct LargePages(Box<dyn PstReader>);
+
+impl Read for LargePages {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+impl Seek for LargePages {
+    fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
+        self.0.seek(pos)
+    }
+}
+
+impl PstReader for LargePages {
+    fn large_pages(&self) -> bool {
+        true
+    }
+}
 
 /// [PST File](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-pst/6b57253b-0853-47bb-99bb-d4b8f78105f0)
 pub trait PstFile: Sized {
@@ -516,6 +553,9 @@ where
         let header = <<Pst as PstFile>::Header as HeaderReadWrite<Pst>>::read(&mut reader)?;
         let density_list =
             <<Pst as PstFile>::DensityListPage as DensityListPageReadWrite<Pst>>::read(&mut reader);
+        if header.version() == NdbVersion::Unicode4K {
+            reader = Box::new(LargePages(reader));
+        }
         Ok(Self {
             reader: Mutex::new(Box::new(reader)),
             writer: Err(PstError::OpenedReadOnly),
@@ -534,10 +574,12 @@ where
             .map(BufWriter::new)
             .map(Mutex::new)
             .map_err(|_| PstError::NoWriteAccess(path.as_ref().display().to_string()));
-        Ok(Self {
-            writer,
-            ..Self::read_from(reader)?
-        })
+        let inner = Self::read_from(reader)?;
+        // Wedjat: files with large pages can only be read.
+        if inner.header.version() == NdbVersion::Unicode4K {
+            return Ok(inner);
+        }
+        Ok(Self { writer, ..inner })
     }
 
     /// Begin a transaction by rebuilding the allocation map if needed and initializing the density

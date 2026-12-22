@@ -1354,6 +1354,21 @@ impl WedjatApp {
                             .desired_width(f32::INFINITY)
                             .code_editor(),
                     );
+                    let mut add: Vec<std::path::PathBuf> = Vec::new();
+                    ui.horizontal(|ui| {
+                        if ui.button("Add folders…").clicked() {
+                            add = rfd::FileDialog::new().pick_folders().unwrap_or_default();
+                        }
+                        if ui.button("Add files…").clicked() {
+                            add = rfd::FileDialog::new().pick_files().unwrap_or_default();
+                        }
+                    });
+                    for p in add {
+                        if !text.is_empty() && !text.ends_with('\n') {
+                            text.push('\n');
+                        }
+                        text.push_str(&p.display().to_string());
+                    }
                     if cfg!(windows) {
                         ui.horizontal_wrapped(|ui| {
                             if ui
@@ -1575,8 +1590,8 @@ impl eframe::App for WedjatApp {
         if self.full_mode {
             egui::Panel::left("options")
                 .resizable(true)
-                .default_size(300.0)
-                .min_size(240.0)
+                .default_size(330.0)
+                .min_size(320.0)
                 .show(ui, |ui| ui_criteria::options_drawer(self, ui));
         }
         let show_detail = !self.tabs[self.active].selection.is_empty();

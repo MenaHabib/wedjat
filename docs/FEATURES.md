@@ -104,7 +104,7 @@ the open items here.
 - [ ] Drag found items out of archives
 - [x] PST mail stores (mail, contacts, calendar) without the mail client installed, with attachments, attached
       messages and the attachments of those
-- [ ] Offline copies (OST) in the newer format of Outlook 2013 and later; older ones are read like PST
+- [x] Outlook offline copies (OST), also in the newer format of Outlook 2013 and later
 - [x] MSG, EML and MBOX mailboxes (MBOX also recognised by its `.msf` summary file)
 - [x] Finding mailboxes in the folders of mail programs (`<Mail>` as the location)
 - [x] Attachments as child items; options for naming, a separate body-text item and stripping HTML

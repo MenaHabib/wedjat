@@ -794,6 +794,8 @@ where
     Entry: BTreeEntry<Key = <Pst as PstFile>::BTreeKey> + BTreeEntryReadWrite,
     LeafPage: RootBTreeLeafPage<Pst, Entry = Entry> + RootBTreeLeafPageReadWrite<Pst>,
 {
+    /// Wedjat: reads one entry.
+    fn read_entry(f: &mut dyn Read) -> io::Result<<Self as BTreePage>::Entry>;
     fn read<R: PstReader>(f: &mut R) -> io::Result<Self>;
     fn write<W: Write + Seek>(&self, f: &mut W) -> io::Result<()>;
 }

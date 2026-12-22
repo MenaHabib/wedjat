@@ -2074,6 +2074,10 @@ where
     LeafPage: RootBTreeLeafPage<UnicodePstFile, Entry = Entry>
         + RootBTreeLeafPageReadWrite<UnicodePstFile>,
 {
+    fn read_entry(f: &mut dyn Read) -> io::Result<UnicodeBTreePageEntry> {
+        <UnicodeBTreePageEntry as BTreeEntryReadWrite>::read(f)
+    }
+
     fn read<R: PstReader>(f: &mut R) -> io::Result<Self> {
         <Self as UnicodeBTreePageReadWrite<UnicodeBTreePageEntry>>::read(f)
     }
@@ -2099,6 +2103,10 @@ where
     LeafPage:
         RootBTreeLeafPage<AnsiPstFile, Entry = Entry> + RootBTreeLeafPageReadWrite<AnsiPstFile>,
 {
+    fn read_entry(f: &mut dyn Read) -> io::Result<AnsiBTreePageEntry> {
+        <AnsiBTreePageEntry as BTreeEntryReadWrite>::read(f)
+    }
+
     fn read<R: PstReader>(f: &mut R) -> io::Result<Self> {
         <Self as AnsiBTreePageReadWrite<AnsiBTreePageEntry>>::read(f)
     }
@@ -2235,6 +2243,10 @@ where
     fn read<R: PstReader>(f: &mut R, block: <Pst as PstFile>::PageRef) -> io::Result<Self> {
         f.seek(SeekFrom::Start(block.index().index().into()))?;
 
+        if f.large_pages() {
+            return Self::read_large(f);
+        }
+
         let mut buffer = [0_u8; PAGE_SIZE];
         f.read_exact(&mut buffer)?;
         let mut cursor = Cursor::new(buffer);
@@ -2316,6 +2328,67 @@ where
 {
     pub fn read<R: PstReader>(f: &mut R, block: <Pst as PstFile>::PageRef) -> io::Result<Self> {
         <Self as RootBTreeReadWrite>::read(f, block)
+    }
+
+    /// Wedjat: reads a page of 4096 bytes: the entries, two 16-bit counts, the entry size and the
+    /// level, unused bytes, and a trailer of 24 bytes that begins like the one of small pages.
+    fn read_large<R: PstReader>(f: &mut R) -> io::Result<Self> {
+        const SIZE: usize = 4096;
+        const TRAILER: usize = SIZE - 24;
+        const COUNTS: usize = TRAILER - 16;
+
+        let mut page = vec![0_u8; SIZE];
+        f.read_exact(&mut page)?;
+
+        let mut cursor = &page[COUNTS..];
+        let count = usize::from(cursor.read_u16::<LittleEndian>()?);
+        let max_entries = cursor.read_u16::<LittleEndian>()?;
+        let entry_size = cursor.read_u8()?;
+        let level = cursor.read_u8()?;
+        if count > usize::from(max_entries) || count * usize::from(entry_size) > COUNTS {
+            return Err(NdbError::InvalidBTreeEntryCount(count).into());
+        }
+        let max_entries = u8::try_from(max_entries)
+            .map_err(|_| NdbError::InvalidBTreeEntryCount(usize::from(max_entries)))?;
+
+        let trailer = <Pst as PstFile>::PageTrailer::read(&mut &page[TRAILER..])?;
+        let crc = compute_crc(0, &page[..TRAILER]);
+        if crc != trailer.crc() {
+            return Err(NdbError::InvalidPageCrc(crc).into());
+        }
+
+        if entry_size == 0 {
+            return Err(NdbError::InvalidBTreeEntrySize(entry_size).into());
+        }
+        let entries = page[..COUNTS]
+            .chunks_exact(usize::from(entry_size))
+            .take(count);
+        Ok(if level == 0 {
+            let entries = entries
+                .map(|mut entry| Entry::read(&mut entry))
+                .collect::<io::Result<Vec<_>>>()?;
+            Self::Leaf(Box::new(<LeafPage as BTreePageReadWrite>::new(
+                level,
+                max_entries,
+                entry_size,
+                &entries,
+                trailer,
+            )?))
+        } else {
+            let entries = entries
+                .map(|mut entry| IntermediatePage::read_entry(&mut entry))
+                .collect::<io::Result<Vec<_>>>()?;
+            Self::Intermediate(
+                Box::new(<IntermediatePage as BTreePageReadWrite>::new(
+                    level,
+                    max_entries,
+                    entry_size,
+                    &entries,
+                    trailer,
+                )?),
+                PhantomData,
+            )
+        })
     }
 
     pub fn write<W: Write + Seek>(

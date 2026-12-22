@@ -26,6 +26,8 @@ pub enum NdbVersion {
     Ansi = 15,
     #[default]
     Unicode = 23,
+    /// Wedjat: like `Unicode`, with larger pages and compressed blocks (Outlook 2013 OST).
+    Unicode4K = 36,
 }
 
 impl TryFrom<u16> for NdbVersion {
@@ -35,6 +37,7 @@ impl TryFrom<u16> for NdbVersion {
         match value {
             14..=15 => Ok(NdbVersion::Ansi),
             23 => Ok(NdbVersion::Unicode),
+            36 => Ok(NdbVersion::Unicode4K),
             _ => Err(NdbError::InvalidNdbVersion(value)),
         }
     }
@@ -94,6 +97,7 @@ where
 
 #[derive(Clone, Debug)]
 pub struct UnicodeHeader {
+    version: NdbVersion,
     next_page: UnicodePageId,
     unique: u32,
     nids: [u32; 32],
@@ -113,6 +117,7 @@ pub struct UnicodeHeader {
 impl UnicodeHeader {
     pub fn new(root: UnicodeRoot, crypt_method: NdbCryptMethod) -> Self {
         Self {
+            version: NdbVersion::Unicode,
             next_page: UnicodePageId::from(1),
             unique: 0,
             nids: NDB_DEFAULT_NIDS,
@@ -132,7 +137,7 @@ impl UnicodeHeader {
 
 impl Header<UnicodePstFile> for UnicodeHeader {
     fn version(&self) -> NdbVersion {
-        NdbVersion::Unicode
+        self.version
     }
 
     fn crypt_method(&self) -> NdbCryptMethod {
@@ -186,9 +191,9 @@ impl HeaderReadWrite<UnicodePstFile> for UnicodeHeader {
         }
 
         // wVer
-        let version = NdbVersion::try_from(cursor.read_u16::<LittleEndian>()?)?;
-        if version != NdbVersion::Unicode {
-            return Err(NdbError::AnsiPstVersion(version as u16).into());
+        let ndb_version = NdbVersion::try_from(cursor.read_u16::<LittleEndian>()?)?;
+        if ndb_version == NdbVersion::Ansi {
+            return Err(NdbError::AnsiPstVersion(ndb_version as u16).into());
         }
 
         let mut crc_data = cursor.into_inner();
@@ -205,7 +210,8 @@ impl HeaderReadWrite<UnicodePstFile> for UnicodeHeader {
 
         // wVerClient
         let version = cursor.read_u16::<LittleEndian>()?;
-        if version != NDB_CLIENT_VERSION {
+        // Wedjat: other client versions are used in files with large pages.
+        if version != NDB_CLIENT_VERSION && ndb_version == NdbVersion::Unicode {
             return Err(NdbError::InvalidNdbHeaderClientVersion(version).into());
         }
 
@@ -285,6 +291,7 @@ impl HeaderReadWrite<UnicodePstFile> for UnicodeHeader {
         f.read_exact(&mut reserved3)?;
 
         Ok(Self {
+            version: ndb_version,
             next_page,
             unique,
             nids,

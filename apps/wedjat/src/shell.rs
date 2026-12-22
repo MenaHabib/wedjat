@@ -24,6 +24,9 @@ fn exe() -> Result<PathBuf, String> {
 }
 
 #[cfg(windows)]
+pub use imp::{SENDER, register_sender};
+
+#[cfg(windows)]
 mod imp {
     use super::{MENU_LABEL, exe};
     use winreg::RegKey;
@@ -91,11 +94,34 @@ mod imp {
             let _ = c.delete_subkey_all(format!(".{ext}"));
             let _ = c.delete_subkey_all(prog_id);
         }
+        let _ = c.delete_subkey_all(sender_key());
         Ok("Removed Wedjat from the Explorer menus and file types.".into())
     }
 
     pub fn installed() -> bool {
         classes().is_ok_and(|c| c.open_subkey("Directory\\shell\\Wedjat").is_ok())
+    }
+
+    /// The name under which Windows knows the sender of notifications.
+    pub const SENDER: &str = "MenaHabib.Wedjat";
+
+    fn sender_key() -> String {
+        format!("AppUserModelId\\{SENDER}")
+    }
+
+    /// Tells Windows the name and the picture to show with notifications.
+    pub fn register_sender() -> Result<(), String> {
+        let picture = wedjat_core::paths::data_dir().join("wedjat.png");
+        let png = include_bytes!("../../../assets/icon/wedjat.png");
+        if std::fs::read(&picture).ok().as_deref() != Some(png.as_slice()) {
+            wedjat_core::paths::write_atomic(&picture, png).map_err(|e| e.to_string())?;
+        }
+        let (key, _) = classes()?
+            .create_subkey(sender_key())
+            .map_err(|e| e.to_string())?;
+        key.set_value("DisplayName", &"Wedjat")
+            .and_then(|()| key.set_value("IconUri", &picture.display().to_string()))
+            .map_err(|e| e.to_string())
     }
 }
 

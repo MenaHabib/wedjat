@@ -363,7 +363,7 @@ pub fn pst(path: &Path, opts: &Options, visit: &mut dyn FnMut(Item) -> bool) -> 
     use outlook_pst::messaging::folder::Folder;
     use outlook_pst::messaging::message::Message;
     use outlook_pst::messaging::store::Store;
-    use outlook_pst::ndb::node_id::NodeId;
+    use outlook_pst::ndb::node_id::{NID_ROOT_FOLDER, NodeId};
     use std::rc::Rc;
 
     /// How deep messages attached to messages are followed.
@@ -536,23 +536,42 @@ pub fn pst(path: &Path, opts: &Options, visit: &mut dyn FnMut(Item) -> bool) -> 
         }
     }
 
-    let store = outlook_pst::open_store(path).map_err(|e| {
-        let mut head = [0u8; 12];
-        let known = std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut head));
-        if known.is_ok() && head.starts_with(b"!BDN") && head[10] == 36 {
-            return "this offline copy (OST) has a newer format that cannot be read; export the \
-                    mailbox to a PST file to search it"
-                .to_string();
+    /// The folder that holds the user's folders. Offline copies don't name it; there it is a
+    /// folder with a fixed name, at most two levels below the root folder of the file.
+    fn top(store: &Rc<dyn Store>) -> std::io::Result<Rc<dyn Folder>> {
+        fn below(
+            store: &Rc<dyn Store>,
+            folder: &Rc<dyn Folder>,
+            depth: usize,
+        ) -> Option<Rc<dyn Folder>> {
+            let subs: Vec<_> = folder
+                .hierarchy_table()?
+                .rows_matrix()
+                .filter_map(|r| {
+                    let id = NodeId::from(u32::from(r.id()));
+                    let id = store.properties().make_entry_id(id).ok()?;
+                    store.open_folder(&id).ok()
+                })
+                .collect();
+            let named = subs
+                .iter()
+                .find(|f| text(f.properties().get(0x3001)) == "IPM_SUBTREE");
+            if depth == 0 || named.is_some() {
+                return named.cloned();
+            }
+            subs.iter().find_map(|f| below(store, f, depth - 1))
         }
-        format!("cannot open PST store: {e}")
-    })?;
-    let root_id = store
-        .properties()
-        .ipm_sub_tree_entry_id()
-        .map_err(|e| format!("PST store has no folders: {e}"))?;
-    let root = store
-        .open_folder(&root_id)
-        .map_err(|e| format!("cannot open PST folders: {e}"))?;
+
+        let properties = store.properties();
+        if let Ok(id) = properties.ipm_sub_tree_entry_id() {
+            return store.open_folder(&id);
+        }
+        let root = store.open_folder(&properties.make_entry_id(NID_ROOT_FOLDER)?)?;
+        Ok(below(store, &root, 1).unwrap_or(root))
+    }
+
+    let store = outlook_pst::open_store(path).map_err(|e| format!("cannot open PST store: {e}"))?;
+    let root = top(&store).map_err(|e| format!("cannot open PST folders: {e}"))?;
     let mut walk = Walk {
         store: store.clone(),
         opts,

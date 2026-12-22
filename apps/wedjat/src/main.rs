@@ -31,6 +31,7 @@ mod syntax;
 mod tab;
 mod theme;
 mod ui_criteria;
+mod ui_date;
 mod ui_detail;
 mod ui_index;
 mod ui_output;

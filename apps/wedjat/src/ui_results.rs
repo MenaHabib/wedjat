@@ -98,7 +98,12 @@ pub fn show(app: &mut WedjatApp, ui: &mut Ui) {
 
     let mut columns = app.settings.columns.clone();
     let modifiers = ui.input(|i| i.modifiers);
-    let header_height = if tab.show_filters { 48.0 } else { 22.0 };
+    // The title, and with filters a field below it.
+    let header_height = if tab.show_filters {
+        2.0 * crate::theme::CONTROL + 6.0
+    } else {
+        22.0
+    };
     let row_height = ui.text_style_height(&egui::TextStyle::Body) + 10.0;
     egui::ScrollArea::horizontal()
         .id_salt("results-h")

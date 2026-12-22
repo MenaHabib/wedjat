@@ -611,7 +611,8 @@ impl PropertyValueReadWrite for PropertyValue {
                 let count = f.read_u32::<LittleEndian>()? as usize;
 
                 // rgulDataOffsets
-                let mut offsets = Vec::with_capacity(count);
+                // Wedjat: a damaged count must not reserve all memory.
+                let mut offsets = Vec::with_capacity(count.min(1024));
                 for _ in 0..count {
                     offsets.push(f.read_u32::<LittleEndian>()? as usize);
                 }
@@ -660,7 +661,8 @@ impl PropertyValueReadWrite for PropertyValue {
                 let count = f.read_u32::<LittleEndian>()? as usize;
 
                 // rgulDataOffsets
-                let mut offsets = Vec::with_capacity(count);
+                // Wedjat: a damaged count must not reserve all memory.
+                let mut offsets = Vec::with_capacity(count.min(1024));
                 for _ in 0..count {
                     offsets.push(f.read_u32::<LittleEndian>()? as usize);
                 }
@@ -711,10 +713,9 @@ impl PropertyValueReadWrite for PropertyValue {
             }
 
             PropertyType::MultipleGuid => {
-                let count = f.read_u32::<LittleEndian>()? as usize;
-                let mut values = Vec::with_capacity(count);
-                for _ in 0..count {
-                    let data1 = f.read_u32::<LittleEndian>()?;
+                // Wedjat: values of a fixed size have no count in front.
+                let mut values = Vec::new();
+                while let Ok(data1) = f.read_u32::<LittleEndian>() {
                     let data2 = f.read_u16::<LittleEndian>()?;
                     let data3 = f.read_u16::<LittleEndian>()?;
                     let mut data4 = [0; 8];
@@ -735,7 +736,8 @@ impl PropertyValueReadWrite for PropertyValue {
                 let count = f.read_u32::<LittleEndian>()? as usize;
 
                 // rgulDataOffsets
-                let mut offsets = Vec::with_capacity(count);
+                // Wedjat: a damaged count must not reserve all memory.
+                let mut offsets = Vec::with_capacity(count.min(1024));
                 for _ in 0..count {
                     offsets.push(f.read_u32::<LittleEndian>()? as usize);
                 }
