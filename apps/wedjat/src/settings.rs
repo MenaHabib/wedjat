@@ -322,7 +322,7 @@ pub fn window(ctx: &egui::Context, open: &mut bool, s: &mut Settings) -> bool {
     ("Cache", wedjat_core::paths::cache_dir()),
 ] {
     ui.horizontal(|ui| {
-        if ui.small_button("Open").clicked() {
+        if ui.button("Open").clicked() {
             let _ = std::fs::create_dir_all(&dir);
             let _ = crate::platform::open(&dir);
         }

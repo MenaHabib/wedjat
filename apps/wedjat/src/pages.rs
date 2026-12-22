@@ -245,14 +245,14 @@ impl Pages {
             let next = self.found.iter().map(|f| f.0).find(|p| *p > page);
             let before = self.found.iter().map(|f| f.0).rev().find(|p| *p < page);
             if ui
-                .add_enabled(before.is_some(), egui::Button::new("⏶ Match"))
+                .add_enabled(before.is_some(), egui::Button::new("⏶"))
                 .on_hover_text("Page before with a match")
                 .clicked()
             {
                 self.go_to(before.unwrap_or(page));
             }
             if ui
-                .add_enabled(next.is_some(), egui::Button::new("⏷ Match"))
+                .add_enabled(next.is_some(), egui::Button::new("⏷"))
                 .on_hover_text("Next page with a match")
                 .clicked()
             {
