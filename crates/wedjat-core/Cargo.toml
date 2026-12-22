@@ -20,8 +20,19 @@ wedjat-extract.workspace = true
 wedjat-cache.workspace = true
 wedjat-container.workspace = true
 wedjat-ocr.workspace = true
+wedjat-script.workspace = true
+wedjat-mtp.workspace = true
+dirs.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
 crossbeam-channel.workspace = true
 jiff.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+winreg.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+plist.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

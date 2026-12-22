@@ -56,6 +56,8 @@ pub struct SearchTab {
     pub term_cache: HashMap<(usize, u64), Vec<u8>>,
     /// Colour source code in the viewer (from the settings).
     pub syntax_colouring: bool,
+    /// Whether the first-result alert was given for the running search.
+    pub found_alerted: bool,
     pub title: String,
     search: Option<Search>,
     pub results: Vec<FileHit>,
@@ -100,6 +102,7 @@ impl SearchTab {
             documents_override: None,
             term_cache: HashMap::new(),
             syntax_colouring: true,
+            found_alerted: false,
             search: None,
             results: Vec::new(),
             messages: Vec::new(),
@@ -179,6 +182,7 @@ impl SearchTab {
             self.forward.clear();
         }
         self.search = None;
+        self.found_alerted = false;
         self.error = None;
         self.results.clear();
         self.messages.clear();

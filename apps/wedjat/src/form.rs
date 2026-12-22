@@ -55,6 +55,9 @@ pub struct CriteriaForm {
     pub containers: ContainerOptions,
     /// Index or index group used to find candidate files (empty = none).
     pub index: String,
+    /// Lua filter script and its parameter (empty = none).
+    pub script_code: String,
+    pub script_param: String,
 }
 
 impl Default for CriteriaForm {
@@ -98,6 +101,8 @@ impl Default for CriteriaForm {
             documents: DocumentOptions::default(),
             containers: ContainerOptions::default(),
             index: String::new(),
+            script_code: String::new(),
+            script_param: String::new(),
         }
     }
 }
@@ -218,6 +223,10 @@ impl CriteriaForm {
             threads: self.threads,
             documents: self.documents.clone(),
             containers: self.containers.clone(),
+            script: (!self.script_code.trim().is_empty()).then(|| wedjat_core::ScriptOptions {
+                code: self.script_code.clone(),
+                param: self.script_param.clone(),
+            }),
             ..SearchOptions::default()
         };
         Ok((criteria, options))

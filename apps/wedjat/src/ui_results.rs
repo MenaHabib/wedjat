@@ -24,6 +24,7 @@ enum Action {
     Open(usize),
     Reveal(usize),
     SaveCopy(usize),
+    Edit(usize),
     CopyPaths,
     CopyNames,
     ShowInViewer(usize),
@@ -226,6 +227,10 @@ fn table(
                         actions.push(Action::Open(idx));
                         ui.close();
                     }
+                    if !hit.is_dir && ui.button("Open in editor").clicked() {
+                        actions.push(Action::Edit(idx));
+                        ui.close();
+                    }
                     let reveal = if hit.source.is_some() {
                         "Show archive in folder"
                     } else {
@@ -292,6 +297,15 @@ fn apply(app: &mut WedjatApp, ui: &Ui, actions: Vec<Action>) {
                 if let Err(e) = platform::reveal(&target) {
                     app.notice = Some(e);
                 }
+            }
+            Action::Edit(idx) => {
+                let line = app
+                    .tab()
+                    .results
+                    .get(idx)
+                    .and_then(|h| h.lines.first())
+                    .map_or(1, |l| l.number);
+                app.edit_result(idx, line);
             }
             Action::SaveCopy(idx) => {
                 let tab = app.tab();

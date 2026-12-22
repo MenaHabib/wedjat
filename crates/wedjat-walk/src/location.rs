@@ -75,6 +75,8 @@ pub struct Resolved {
     pub excludes: Vec<PathBuf>,
     pub only_under: Vec<Filter>,
     pub skip: Vec<Filter>,
+    /// Folders that may not be searched (an administrator's policy).
+    pub rules: crate::PathRules,
 }
 
 impl Resolved {

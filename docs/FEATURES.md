@@ -130,7 +130,7 @@ Windows, macOS and Linux (or on the platforms noted).
 - [x] Back and forward through earlier searches without searching again
 - [x] Favourite searches with descriptions, tags and a filter
 - [x] Light and dark themes, with a choice of accent colour
-- [ ] Single-window mode
+- [x] Single-window mode: further launches open as tabs in the running window
 
 ## Saving, exporting and reports
 
@@ -164,15 +164,17 @@ Windows, macOS and Linux (or on the platforms noted).
 
 ## Integration and administration
 
-- [ ] Command-line tool for scripted searches with every criterion, option and output format
-- [ ] File-manager integration: search here from folders and files, file associations, optional replacement of
-      the system search on Windows
-- [ ] Sound and desktop notification when the first file is found and when a search ends
-- [ ] Open a file at a line in an external editor, with presets for common editors
-- [ ] Scripting hooks for custom name and line matching
-- [ ] Extensibility: external converters, C API, C# wrapper
-- [ ] Administrator policies, including allowed and blocked search paths
-- [ ] Configurable data folders and a portable mode
+- [x] Command-line tool for scripted searches with every criterion, option and output format
+- [x] File-manager integration on Windows (Explorer) and Linux (Files, Dolphin, Nemo): "Search with Wedjat" for
+      folders and drives, and file associations for saved searches, tabs and workspaces
+- [ ] File-manager integration on macOS (Finder; comes with the application bundle)
+- [ ] Optional replacement of the system search on Windows
+- [x] Sound and desktop notification when the first file is found and when a search ends
+- [x] Open a file at a line in an external editor, with presets for common editors
+- [x] Scripting hooks for custom name and line matching (sandboxed Lua 5.4)
+- [x] Extensibility: external converter programs, C API, C# wrapper
+- [x] Administrator policies: allowed and blocked search paths; turning off scripts, converters and indexing
+- [x] Configurable data folders (`WEDJAT_HOME`) and a portable mode
 - [x] History settings: values kept per field, clearing on exit, reopening the last search
-- [ ] Phone and media-device search on Windows
+- [x] Phone and media-device (MTP) search on Windows (not yet tried with a real device)
 - [ ] Network drives and UNC paths

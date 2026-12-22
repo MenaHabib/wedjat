@@ -52,7 +52,7 @@ pub fn show(app: &mut WedjatApp, ui: &mut Ui) {
         tab.sync_viewer();
     }
     ui.separator();
-    let new_search = match tab.detail {
+    let action = match tab.detail {
         DetailTab::Overview => {
             overview(tab, ui);
             None
@@ -64,8 +64,10 @@ pub fn show(app: &mut WedjatApp, ui: &mut Ui) {
             None
         }
     };
-    if let Some(text) = new_search {
-        app.new_search_for(text);
+    match action {
+        Some(DetailAction::NewSearch(text)) => app.new_search_for(text),
+        Some(DetailAction::Edit(idx, line)) => app.edit_result(idx, line),
+        None => {}
     }
 }
 
@@ -144,8 +146,14 @@ fn overview(tab: &SearchTab, ui: &mut Ui) {
     }
 }
 
-/// Returns text to start a new search for, when the user asks for it.
-fn matches(tab: &mut SearchTab, ui: &mut Ui, look: Look) -> Option<String> {
+/// What the user asked for in the detail pane.
+enum DetailAction {
+    NewSearch(String),
+    /// Open result `.0` in the editor at line `.1`.
+    Edit(usize, u64),
+}
+
+fn matches(tab: &mut SearchTab, ui: &mut Ui, look: Look) -> Option<DetailAction> {
     if tab.form.text.trim().is_empty() {
         ui.label(
             RichText::new("This search has no text criterion, so there are no matching lines.")
@@ -173,7 +181,7 @@ fn matches(tab: &mut SearchTab, ui: &mut Ui, look: Look) -> Option<String> {
     }
     let paint = Paint::new(look, &[]);
     let mut toggle: Option<(usize, u64)> = None;
-    let mut new_search: Option<String> = None;
+    let mut new_search: Option<DetailAction> = None;
     ScrollArea::both()
         .id_salt("matches")
         .auto_shrink([false, false])
@@ -245,12 +253,21 @@ fn matches(tab: &mut SearchTab, ui: &mut Ui, look: Look) -> Option<String> {
                                 if let Some(word) = line.text.get(s..e)
                                     && ui.button(format!("New search for “{word}”")).clicked()
                                 {
-                                    new_search = Some(word.to_string());
+                                    new_search = Some(DetailAction::NewSearch(word.to_string()));
                                     ui.close();
                                 }
                             }
                             if ui.button("New search for this line").clicked() {
-                                new_search = Some(line.text.trim().to_string());
+                                new_search =
+                                    Some(DetailAction::NewSearch(line.text.trim().to_string()));
+                                ui.close();
+                            }
+                            ui.separator();
+                            if ui
+                                .button(format!("Open in editor at line {}", line.number))
+                                .clicked()
+                            {
+                                new_search = Some(DetailAction::Edit(idx, line.number));
                                 ui.close();
                             }
                         });
@@ -302,8 +319,8 @@ fn context_line(ui: &mut Ui, number: u64, text: &str) {
     });
 }
 
-/// Returns text to start a new search for, when the user asks for it.
-fn viewer(tab: &mut SearchTab, ui: &mut Ui, look: Look) -> Option<String> {
+fn viewer(tab: &mut SearchTab, ui: &mut Ui, look: Look) -> Option<DetailAction> {
+    let focused = tab.view.iter().copied().find(|i| tab.selection.contains(i));
     tab.sync_viewer();
     let Some(v) = &mut tab.viewer else {
         ui.label(RichText::new("Select a file to view it here.").weak());
@@ -340,7 +357,20 @@ fn viewer(tab: &mut SearchTab, ui: &mut Ui, look: Look) -> Option<String> {
             .on_hover_text("Search all locations for the text in the find box, in a new tab")
             .clicked()
         {
-            new_search = Some(v.query.trim().to_string());
+            new_search = Some(DetailAction::NewSearch(v.query.trim().to_string()));
+        }
+        if let Some(idx) = focused
+            && ui
+                .button("Edit")
+                .on_hover_text("Open in your editor at the current highlight")
+                .clicked()
+        {
+            let marks = v.marked_lines();
+            let line = v
+                .current
+                .and_then(|i| marks.get(i))
+                .map_or(1, |l| *l as u64 + 1);
+            new_search = Some(DetailAction::Edit(idx, line));
         }
     });
     let marks = v.marked_lines();

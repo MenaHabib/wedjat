@@ -1,0 +1,16 @@
+[package]
+name = "wedjat-mtp"
+description = "Searching phones, cameras and other portable devices (MTP) on Windows for Wedjat."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
+
+[lints]
+workspace = true

@@ -14,5 +14,7 @@ mod location;
 mod walker;
 
 pub use attributes::{AttributeFilter, Attributes, Tri, attributes_of};
+mod rules;
 pub use location::{Filter, LocationSyntax, Resolved, Root, folder_value, resolve};
+pub use rules::PathRules;
 pub use walker::{Entry, WalkEvent, WalkOptions, walk};

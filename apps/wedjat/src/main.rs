@@ -11,6 +11,7 @@
 // Do not open a console window next to the app on Windows release builds.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod alerts;
 mod app;
 mod assistant;
 mod columns;
@@ -21,6 +22,8 @@ mod history;
 mod platform;
 mod saved;
 mod settings;
+mod shell;
+mod single;
 mod syntax;
 mod tab;
 mod theme;
@@ -39,17 +42,30 @@ pub struct Startup {
     pub text: Option<String>,
     pub locations: Vec<String>,
     pub start: bool,
+    /// A saved search, tab or workspace to open.
+    pub open: Option<std::path::PathBuf>,
 }
 
-fn parse_startup() -> Startup {
+/// Reads the start-up values; plain relative locations are taken relative to `cwd`.
+pub fn parse_startup(args: &[String], cwd: &std::path::Path) -> Startup {
     let mut s = Startup::default();
-    let mut args = std::env::args().skip(1);
+    let mut args = args.iter().cloned();
     while let Some(a) = args.next() {
         match a.as_str() {
             "--name" | "-n" => s.name = args.next(),
             "--text" | "-t" => s.text = args.next(),
             "--start" => s.start = true,
-            _ => s.locations.push(a),
+            "--open" => s.open = args.next().map(|p| cwd.join(p)),
+            _ => {
+                let special = a.starts_with(['!', '@', '<', '%', '$'])
+                    || a.contains(':') && !std::path::Path::new(&a).is_absolute();
+                let path = std::path::Path::new(&a);
+                if !special && path.is_relative() {
+                    s.locations.push(cwd.join(path).display().to_string());
+                } else {
+                    s.locations.push(a);
+                }
+            }
         }
     }
     s
@@ -62,6 +78,7 @@ fn native_options(renderer: eframe::Renderer) -> eframe::NativeOptions {
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([760.0, 480.0]),
         renderer,
+        persistence_path: wedjat_core::paths::app_settings_file(),
         ..Default::default()
     }
 }
@@ -75,7 +92,30 @@ fn run(renderer: eframe::Renderer, startup: Startup) -> eframe::Result {
 }
 
 fn main() -> eframe::Result {
-    let startup = parse_startup();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    // Used by installers: add or remove the file manager menu entries and file types.
+    for (flag, action) in [
+        (
+            "--install-shell",
+            shell::install as fn() -> Result<String, String>,
+        ),
+        ("--uninstall-shell", shell::uninstall),
+    ] {
+        if args.iter().any(|a| a == flag) {
+            match action() {
+                Ok(m) => println!("{m}"),
+                Err(e) => {
+                    eprintln!("wedjat: {e}");
+                    std::process::exit(1);
+                }
+            }
+            return Ok(());
+        }
+    }
+    if single::enabled() && single::hand_off(&args) {
+        return Ok(());
+    }
+    let startup = parse_startup(&args, &std::env::current_dir().unwrap_or_default());
     // The GPU renderer is preferred; fall back to OpenGL where it cannot start (virtual
     // machines, remote desktops, old drivers).
     match run(eframe::Renderer::Wgpu, startup.clone()) {

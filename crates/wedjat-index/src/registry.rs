@@ -66,10 +66,7 @@ pub struct Registry {
 impl Registry {
     /// Where the list is kept (shared by the desktop app and the command-line tools).
     pub fn default_path() -> PathBuf {
-        dirs::config_dir()
-            .unwrap_or_else(std::env::temp_dir)
-            .join("Wedjat")
-            .join("indexes.json")
+        wedjat_core::paths::config_dir().join("indexes.json")
     }
 
     /// The default folder for a new index called `name`.
@@ -84,11 +81,7 @@ impl Registry {
                 }
             })
             .collect();
-        dirs::data_dir()
-            .unwrap_or_else(std::env::temp_dir)
-            .join("Wedjat")
-            .join("indexes")
-            .join(safe)
+        wedjat_core::paths::data_dir().join("indexes").join(safe)
     }
 
     pub fn load(path: &Path) -> Result<Registry, String> {

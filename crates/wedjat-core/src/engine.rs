@@ -109,7 +109,27 @@ struct Prepared {
     containers: Containers,
     /// Items to search instead of walking (refining within earlier results).
     restrict: Option<(Vec<PathBuf>, HashSet<PathBuf>)>,
+    script: Option<PreparedScript>,
+    /// Portable-device locations: (device name, folder names).
+    devices: Vec<(String, Vec<String>)>,
 }
+
+/// A filter script, compiled once to check it and then once per worker thread.
+struct PreparedScript {
+    id: u64,
+    code: String,
+    param: String,
+    files: bool,
+    lines: bool,
+    reported: AtomicBool,
+}
+
+thread_local! {
+    static SCRIPT: std::cell::RefCell<Option<(u64, wedjat_script::Script)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+static SCRIPT_IDS: AtomicU64 = AtomicU64::new(1);
 
 /// Prepared archive and mail settings for one search.
 struct Containers {
@@ -248,12 +268,27 @@ fn prepare(criteria: &SearchCriteria, options: &SearchOptions) -> Result<Prepare
                 .transpose()
         };
 
-    let resolved = wedjat_walk::resolve(
-        &criteria.locations,
-        &options.global_filters,
-        criteria.location_syntax,
-        &cwd,
-    )?;
+    // Portable-device locations (`mtp:DEVICE/...`) are walked separately.
+    let mut devices = Vec::new();
+    let mut disk_locations = Vec::new();
+    for part in wedjat_expr::split::split_outside_quotes(&criteria.locations, ';') {
+        match wedjat_mtp::parse_location(part.trim().trim_matches('"')) {
+            Some(d) => devices.push(d),
+            None => disk_locations.push(part),
+        }
+    }
+    let mut resolved = if devices.is_empty() || disk_locations.iter().any(|l| !l.trim().is_empty())
+    {
+        wedjat_walk::resolve(
+            &disk_locations.join(";"),
+            &options.global_filters,
+            criteria.location_syntax,
+            &cwd,
+        )?
+    } else {
+        wedjat_walk::Resolved::default()
+    };
+    resolved.rules = crate::policy::path_rules().clone();
 
     let threads = if options.threads == 0 {
         std::thread::available_parallelism().map_or(4, |n| n.get())
@@ -312,6 +347,25 @@ fn prepare(criteria: &SearchCriteria, options: &SearchOptions) -> Result<Prepare
         threads,
         docs: Documents::new(&options.documents),
         containers: Containers::new(&options.containers),
+        script: match &options.script {
+            Some(s) if !s.code.trim().is_empty() => {
+                if crate::policy::policy().disable_scripts {
+                    return Err("scripts are turned off by your administrator".into());
+                }
+                let compiled = wedjat_script::Script::compile(&s.code, &s.param)
+                    .map_err(|e| format!("script: {e}"))?;
+                Some(PreparedScript {
+                    id: SCRIPT_IDS.fetch_add(1, Ordering::Relaxed),
+                    code: s.code.clone(),
+                    param: s.param.clone(),
+                    files: compiled.has_file_filter(),
+                    lines: compiled.has_line_filter(),
+                    reported: AtomicBool::new(false),
+                })
+            }
+            _ => None,
+        },
+        devices,
         restrict: options.restrict_to.as_ref().map(|list| {
             let list: Vec<PathBuf> = list
                 .iter()
@@ -682,6 +736,62 @@ impl Worker<'_> {
                 }
             },
         );
+        for (device, start) in &self.p.devices {
+            if self.cancelled() {
+                return;
+            }
+            self.walk_device(device, start);
+        }
+    }
+
+    /// Searches a folder of a portable device (phone, camera).
+    fn walk_device(&self, device: &str, start: &[String]) {
+        let p = self.p;
+        let max = p.containers.opts.max_entry_bytes;
+        let want = |item: &wedjat_mtp::Item| {
+            p.needs_content() && p.name.is_match(&item.name) != p.name_exclude
+        };
+        let root = PathBuf::from(format!("mtp:{device}"));
+        let result = wedjat_mtp::walk(device, start, &want, max, &mut |item, data| {
+            if self.cancelled() {
+                return false;
+            }
+            let path = root.join(item.path.join("/"));
+            if !p.resolved.rules.permits(&path) {
+                return true;
+            }
+            let complete = data.is_some() || item.is_dir || !p.needs_content();
+            let job = Job {
+                path,
+                name: item.name.clone(),
+                depth: item.path.len(),
+                is_dir: item.is_dir,
+                meta: None,
+                virt: Some(Box::new(Virtual {
+                    source: VirtualSource {
+                        container: root.clone(),
+                        chain: vec![item.object_id.clone(), item.name.clone()],
+                    },
+                    file_name: item.name.clone(),
+                    size: item.size,
+                    modified: item.modified,
+                    data: data.unwrap_or_default(),
+                    complete,
+                    message: false,
+                })),
+            };
+            if let Some(job) = self.check(job) {
+                if p.needs_content() {
+                    self.search_content(job);
+                } else {
+                    self.emit(job, None);
+                }
+            }
+            !self.cancelled()
+        });
+        if let Err(e) = result {
+            self.report(MessageLevel::Error, &root, e);
+        }
     }
 
     /// Visits a fixed list of items: files and folders on disk, and entries of containers
@@ -692,6 +802,21 @@ impl Worker<'_> {
         for path in list {
             if self.cancelled() {
                 return;
+            }
+            if !self.p.resolved.rules.permits(path) {
+                continue;
+            }
+            if path.to_string_lossy().starts_with("mtp:") {
+                if seen.insert(PathBuf::from("mtp:")) {
+                    self.report(
+                        MessageLevel::Warning,
+                        path,
+                        "items on portable devices cannot be searched again within results; \
+                         search the device folder instead"
+                            .into(),
+                    );
+                }
+                continue;
             }
             match std::fs::metadata(path) {
                 Ok(meta) => {
@@ -759,6 +884,23 @@ impl Worker<'_> {
         if !(preset_ok && name_ok) {
             add(&self.c.excluded_by_name, 1);
             return None;
+        }
+        if p.script.as_ref().is_some_and(|s| s.files) {
+            let path = job.path.to_string_lossy();
+            let keep = self
+                .with_script(|s| s.accepts_file(&path, &job.name))
+                .unwrap_or(Ok(true));
+            let keep = match keep {
+                Ok(k) => k,
+                Err(e) => {
+                    self.script_error(&job.path, e);
+                    false
+                }
+            };
+            if !keep {
+                add(&self.c.excluded_by_name, 1);
+                return None;
+            }
         }
         if p.needs_metadata() {
             if job.meta.is_none() && job.virt.is_none() {
@@ -957,19 +1099,77 @@ impl Worker<'_> {
         }));
     }
 
-    /// Runs the text matcher, adding the file name or path as line 0 when configured.
+    /// Runs `f` with this thread's copy of the search's script.
+    fn with_script<R>(&self, f: impl FnOnce(&wedjat_script::Script) -> R) -> Option<R> {
+        let s = self.p.script.as_ref()?;
+        SCRIPT.with(|cell| {
+            let mut slot = cell.borrow_mut();
+            if slot.as_ref().map(|(id, _)| *id) != Some(s.id) {
+                *slot = wedjat_script::Script::compile(&s.code, &s.param)
+                    .ok()
+                    .map(|sc| (s.id, sc));
+            }
+            slot.as_ref().map(|(_, sc)| f(sc))
+        })
+    }
+
+    /// Reports the first script error of a search.
+    fn script_error(&self, path: &Path, e: String) {
+        if let Some(s) = &self.p.script
+            && !s.reported.swap(true, Ordering::Relaxed)
+        {
+            self.report(MessageLevel::Error, path, format!("script: {e}"));
+        }
+    }
+
+    /// Runs the text matcher, adding the file name or path as line 0 when configured, then
+    /// the script's line filter.
     fn match_text(&self, matcher: &TextMatcher, job: &Job, text: &str) -> Option<TextMatch> {
         let p = self.p;
-        let prefix = match p.prefix {
-            NamePrefix::None => return matcher.find(text, &p.line_cfg),
-            NamePrefix::Name => job.name.clone(),
-            NamePrefix::Path => job.path.to_string_lossy().into_owned(),
-        };
-        let cfg = LineConfig {
-            first_line_number: 0,
-            ..p.line_cfg
-        };
-        matcher.find(&format!("{prefix}\n{text}"), &cfg)
+        let line_filter = p.script.as_ref().is_some_and(|s| s.lines);
+        let mut cfg = p.line_cfg;
+        if line_filter {
+            // The filter decides which lines count, so collect them all first.
+            cfg.max_lines = usize::MAX;
+        }
+        let found = match p.prefix {
+            NamePrefix::None => matcher.find(text, &cfg),
+            NamePrefix::Name | NamePrefix::Path => {
+                let prefix = match p.prefix {
+                    NamePrefix::Name => job.name.clone(),
+                    _ => job.path.to_string_lossy().into_owned(),
+                };
+                cfg.first_line_number = 0;
+                matcher.find(&format!("{prefix}\n{text}"), &cfg)
+            }
+        }?;
+        if !line_filter {
+            return Some(found);
+        }
+        let mut m = found;
+        let mut error = None;
+        m.lines.retain(|l| {
+            match self
+                .with_script(|s| s.accepts_line(l.number, &l.text))
+                .unwrap_or(Ok(true))
+            {
+                Ok(keep) => keep,
+                Err(e) => {
+                    error.get_or_insert(e);
+                    false
+                }
+            }
+        });
+        if let Some(e) = error {
+            self.script_error(&job.path, e);
+        }
+        if m.lines.is_empty() {
+            return None;
+        }
+        m.matched_lines = m.lines.len() as u64;
+        m.hit_count = m.lines.iter().map(|l| l.spans.len() as u64).sum();
+        m.lines.truncate(p.line_cfg.max_lines);
+        Some(m)
     }
 
     fn read_bytes<'j>(&self, job: &'j Job) -> Option<Cow<'j, [u8]>> {
@@ -1007,8 +1207,8 @@ impl Worker<'_> {
         add(&self.c.searched_bytes, job.size());
         let format = match &job.virt {
             Some(v) if v.message => None,
-            Some(v) => p.docs.format_for(Path::new(&v.file_name)),
-            None => p.docs.format_for(&job.path),
+            Some(v) => p.docs.reader_for(Path::new(&v.file_name)),
+            None => p.docs.reader_for(&job.path),
         };
         let found = match &p.content {
             Content::None => None,
@@ -1049,7 +1249,7 @@ impl Worker<'_> {
         &self,
         matcher: &TextMatcher,
         job: &Job,
-        format: wedjat_extract::Format,
+        format: crate::documents::Reader,
     ) -> Option<(TextMatch, Option<&'static str>)> {
         let p = self.p;
         if p.docs.warn_ocr_missing() {
@@ -1062,9 +1262,7 @@ impl Worker<'_> {
             );
         }
         let converted = match &job.virt {
-            Some(v) => p
-                .docs
-                .text_from_bytes(format, &v.data, Path::new(&v.file_name)),
+            Some(v) => p.docs.read_bytes(format, &v.data, Path::new(&v.file_name)),
             None => {
                 if p.docs.warn_helper_missing() {
                     self.report(
@@ -1075,7 +1273,7 @@ impl Worker<'_> {
                             .into(),
                     );
                 }
-                p.docs.text(&job.path, format, job.meta.as_ref())
+                p.docs.read(format, &job.path, job.meta.as_ref())
             }
         };
         let try_raw = match &converted {
@@ -1098,7 +1296,10 @@ impl Worker<'_> {
             return None;
         }
         let bytes = self.read_bytes(job)?;
-        let raw = raw_text(&bytes, format);
+        let raw = match format {
+            crate::documents::Reader::Builtin(f) => raw_text(&bytes, f),
+            crate::documents::Reader::External(_) => decode(&bytes, false).text.into_owned(),
+        };
         self.match_text(matcher, job, &raw)
             .map(|m| (m, Some("raw")))
     }

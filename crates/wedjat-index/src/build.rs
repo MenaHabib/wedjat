@@ -168,6 +168,9 @@ impl WedjatIndex {
         progress: &(dyn Fn(UpdateProgress) + Sync),
         cancel: &AtomicBool,
     ) -> Result<UpdateSummary, String> {
+        if wedjat_core::policy::policy().disable_indexing {
+            return Err("indexing is turned off by your administrator".into());
+        }
         let started = Instant::now();
         let mut summary = UpdateSummary::default();
         if mode == UpdateMode::Rebuild || self.needs_rebuild() {
@@ -298,6 +301,9 @@ impl WedjatIndex {
     /// Re-reads the given paths (after changes were seen on disk): changed files are indexed
     /// again, deleted files and folders are removed. Paths outside the index are ignored.
     pub fn update_paths(&mut self, paths: &[PathBuf]) -> Result<UpdateSummary, String> {
+        if wedjat_core::policy::policy().disable_indexing {
+            return Err("indexing is turned off by your administrator".into());
+        }
         let started = Instant::now();
         let mut summary = UpdateSummary::default();
         let cwd = std::env::current_dir().unwrap_or_default();

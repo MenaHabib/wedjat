@@ -165,6 +165,20 @@ pub struct DocumentOptions {
     pub timeout_secs: u64,
     /// Text recognition in pictures and scanned PDFs.
     pub ocr: OcrOptions,
+    /// Programs that turn other file types into text (tried before the built-in readers).
+    pub converters: Vec<Converter>,
+}
+
+/// An external program that converts files of some types to text on its standard output.
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Converter {
+    /// File extensions handled, without dots (e.g. `dwg`, `cad`).
+    pub extensions: Vec<String>,
+    /// Command line; `{file}` is replaced by the file's path.
+    pub command: String,
+    /// Time limit per file, in seconds (0 = 60).
+    pub timeout_secs: u64,
 }
 
 /// Text recognition (OCR) with the Tesseract program.
@@ -223,6 +237,7 @@ impl Default for DocumentOptions {
             isolate: false,
             timeout_secs: 30,
             ocr: OcrOptions::default(),
+            converters: Vec::new(),
         }
     }
 }
@@ -268,6 +283,15 @@ impl Default for ContainerOptions {
             strip_html: true,
         }
     }
+}
+
+/// A Lua filter script (see `wedjat_script`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ScriptOptions {
+    pub code: String,
+    /// Passed to the script's filters as `param`.
+    pub param: String,
 }
 
 /// Where a result found inside a container lives.
@@ -328,6 +352,8 @@ pub struct SearchOptions {
     pub documents: DocumentOptions,
     /// Archive and mailbox settings.
     pub containers: ContainerOptions,
+    /// A Lua script that filters files and matching lines.
+    pub script: Option<ScriptOptions>,
     /// Search only these items (paths of earlier results, including paths inside containers)
     /// instead of walking the locations. Used to refine a search within its results.
     pub restrict_to: Option<Vec<PathBuf>>,
@@ -367,6 +393,7 @@ impl Default for SearchOptions {
             documents: DocumentOptions::default(),
             containers: ContainerOptions::default(),
             restrict_to: None,
+            script: None,
         }
     }
 }

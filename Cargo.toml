@@ -11,6 +11,9 @@ members = [
     "crates/wedjat-report",
     "crates/wedjat-index",
     "crates/wedjat-ocr",
+    "crates/wedjat-script",
+    "crates/wedjat-ffi",
+    "crates/wedjat-mtp",
     "apps/wedjat-cli",
     "apps/wedjat",
     "apps/wedjat-reader",
@@ -37,6 +40,9 @@ wedjat-core = { path = "crates/wedjat-core", version = "0.1.0" }
 wedjat-report = { path = "crates/wedjat-report", version = "0.1.0" }
 wedjat-index = { path = "crates/wedjat-index", version = "0.1.0" }
 wedjat-ocr = { path = "crates/wedjat-ocr", version = "0.1.0" }
+wedjat-script = { path = "crates/wedjat-script", version = "0.1.0" }
+wedjat-cli = { path = "apps/wedjat-cli", version = "0.1.0" }
+wedjat-mtp = { path = "crates/wedjat-mtp", version = "0.1.0" }
 regex = "1.13"
 fancy-regex = "0.21"
 ignore = "0.4.35"
@@ -53,6 +59,12 @@ xrust = "2.5"
 tantivy = "0.27"
 notify = "9"
 memchr = "2"
+winreg = "0.56"
+windows = { version = "0.62", features = ["Win32_Devices_PortableDevices", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_Foundation", "Win32_UI_Shell_PropertiesSystem", "Win32_System_Variant"] }
+plist = "1.11"
+notify-rust = "4.19"
+mlua = { version = "0.12", features = ["lua54", "vendored"] }
+windows-sys = { version = "0.61", features = ["Win32_Media_Audio", "Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_System_Diagnostics_Debug"] }
 lopdf = { version = "0.42", default-features = false }
 notify-debouncer-full = "0.8"
 rfd = "0.18"

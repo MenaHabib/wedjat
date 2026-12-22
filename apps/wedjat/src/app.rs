@@ -71,6 +71,9 @@ pub struct WedjatApp {
     pub index_ui: ManagerUi,
     pub quick_ui: QuickUi,
     pub ocr_probe: OcrProbe,
+    single: Option<crate::single::Listener>,
+    /// Portable devices listed in the locations editor.
+    devices: Option<Result<Vec<wedjat_mtp::Device>, String>>,
 }
 
 /// The Tesseract program found: its path, version and installed languages.
@@ -122,10 +125,11 @@ const FAVOURITE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Ke
 
 impl WedjatApp {
     pub fn new(cc: &eframe::CreationContext<'_>, startup: crate::Startup) -> Self {
-        let settings: Settings = cc
+        let mut settings: Settings = cc
             .storage
             .and_then(|s| eframe::get_value(s, "settings"))
             .unwrap_or_default();
+        settings.single_window = crate::single::enabled();
         let favourites: Vec<Favourite> = cc
             .storage
             .and_then(|s| eframe::get_value(s, "favourites"))
@@ -159,10 +163,11 @@ impl WedjatApp {
             form.locations = startup.locations.join(";");
         }
         let mut tab = SearchTab::new(form);
-        if startup.start {
+        if startup.start && startup.open.is_none() {
             tab.start();
         }
-        WedjatApp {
+        let open = startup.open.clone();
+        let mut app = WedjatApp {
             tabs: vec![tab],
             active: 0,
             full_mode: get("ui.full_mode").is_some_and(|v| v == "true"),
@@ -184,7 +189,45 @@ impl WedjatApp {
             index_ui: ManagerUi::default(),
             quick_ui: QuickUi::default(),
             ocr_probe: OcrProbe::default(),
+            single: crate::single::enabled()
+                .then(crate::single::listen)
+                .flatten(),
+            devices: None,
+        };
+        if let Some(path) = open {
+            app.open_file(&path);
         }
+        app
+    }
+
+    /// Opens a search handed over by another launch, in a new tab.
+    fn open_launch(&mut self, ctx: &egui::Context, launch: crate::single::Launch) {
+        let s = crate::parse_startup(&launch.args, &launch.cwd);
+        if let Some(path) = &s.open {
+            self.open_file(path);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            return;
+        }
+        let mut form = CriteriaForm {
+            locations: self.tabs[self.active].form.locations.clone(),
+            ..CriteriaForm::default()
+        };
+        if let Some(n) = s.name {
+            form.name = n;
+        }
+        if let Some(t) = s.text {
+            form.text = t;
+        }
+        if !s.locations.is_empty() {
+            form.locations = s.locations.join(";");
+        }
+        self.tabs.push(SearchTab::new(form));
+        self.active = self.tabs.len() - 1;
+        if s.start {
+            self.start_search();
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
     }
 
     /// The active tab's results, in display order, for exporting and copying.
@@ -196,6 +239,45 @@ impl WedjatApp {
             messages: &tab.messages,
             stats: tab.current_stats().unwrap_or_default(),
             containers: tab.containers.clone(),
+        }
+    }
+
+    /// Opens a result in the configured editor at `line` (entries of archives and mail are
+    /// copied to a temporary file first).
+    pub fn edit_result(&mut self, idx: usize, line: u64) {
+        let tab = &self.tabs[self.active];
+        let Some(hit) = tab.results.get(idx) else {
+            return;
+        };
+        if self.settings.editor.trim().is_empty() {
+            self.notice = Some("Choose an editor first: Tools → Settings → Editor".into());
+            return;
+        }
+        let path = match &hit.source {
+            Some(src) => match wedjat_core::extract_virtual_temp(src, &tab.containers) {
+                Ok(p) => p,
+                Err(e) => {
+                    self.notice = Some(format!("⚠ {e}"));
+                    return;
+                }
+            },
+            None => hit.path.clone(),
+        };
+        if let Err(e) = crate::platform::open_in_editor(&self.settings.editor, &path, line) {
+            self.notice = Some(format!("⚠ {e}"));
+        }
+    }
+
+    /// Opens a saved search, tab or workspace, by its file type.
+    pub fn open_file(&mut self, path: &std::path::Path) {
+        let ext = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        match ext.as_str() {
+            e if e == saved::TAB_EXT => self.open_tab_file(path),
+            e if e == saved::WORKSPACE_EXT => self.open_workspace_file(path),
+            _ => self.open_search_file(path),
         }
     }
 
@@ -339,10 +421,13 @@ impl WedjatApp {
     }
 
     pub fn open_search(&mut self) {
-        let Some(path) = saved::ask_open(saved::SEARCH_EXT) else {
-            return;
-        };
-        let r = saved::read::<SearchFile>(&path, saved::SEARCH_EXT);
+        if let Some(path) = saved::ask_open(saved::SEARCH_EXT) {
+            self.open_search_file(&path);
+        }
+    }
+
+    pub fn open_search_file(&mut self, path: &std::path::Path) {
+        let r = saved::read::<SearchFile>(path, saved::SEARCH_EXT);
         if let Ok(file) = &r {
             let tab = self.tab();
             if file.with_settings {
@@ -366,10 +451,13 @@ impl WedjatApp {
     }
 
     pub fn open_tab(&mut self) {
-        let Some(path) = saved::ask_open(saved::TAB_EXT) else {
-            return;
-        };
-        let r = saved::read::<TabFile>(&path, saved::TAB_EXT);
+        if let Some(path) = saved::ask_open(saved::TAB_EXT) {
+            self.open_tab_file(&path);
+        }
+    }
+
+    pub fn open_tab_file(&mut self, path: &std::path::Path) {
+        let r = saved::read::<TabFile>(path, saved::TAB_EXT);
         let r = r.map(|file| {
             self.tabs.push(Self::tab_from_state(file.tab));
             self.active = self.tabs.len() - 1;
@@ -387,10 +475,13 @@ impl WedjatApp {
     }
 
     pub fn open_workspace(&mut self) {
-        let Some(path) = saved::ask_open(saved::WORKSPACE_EXT) else {
-            return;
-        };
-        let r = saved::read::<WorkspaceFile>(&path, saved::WORKSPACE_EXT);
+        if let Some(path) = saved::ask_open(saved::WORKSPACE_EXT) {
+            self.open_workspace_file(&path);
+        }
+    }
+
+    pub fn open_workspace_file(&mut self, path: &std::path::Path) {
+        let r = saved::read::<WorkspaceFile>(path, saved::WORKSPACE_EXT);
         let r = r.and_then(|file| {
             if file.tabs.is_empty() {
                 return Err("the workspace has no tabs".into());
@@ -665,6 +756,20 @@ impl WedjatApp {
                     self.regex.open = true;
                 }
                 ui.separator();
+                if crate::shell::installed() {
+                    if ui.button("Remove from the file manager menu").clicked() {
+                        self.notice =
+                            Some(crate::shell::uninstall().unwrap_or_else(|e| format!("⚠ {e}")));
+                    }
+                } else if ui
+                    .button("Add “Search with Wedjat” to the file manager menu")
+                    .on_hover_text("Also opens saved searches, tabs and workspaces with Wedjat")
+                    .clicked()
+                {
+                    self.notice =
+                        Some(crate::shell::install().unwrap_or_else(|e| format!("⚠ {e}")));
+                }
+                ui.separator();
                 if ui.button("Settings…").clicked() {
                     self.show_settings = true;
                 }
@@ -865,6 +970,14 @@ impl WedjatApp {
         if self.show_settings {
             let mut open = true;
             if settings::window(ctx, &mut open, &mut self.settings) {
+                if self.settings.single_window != crate::single::enabled() {
+                    crate::single::set_enabled(self.settings.single_window);
+                    self.single = if self.settings.single_window {
+                        crate::single::listen()
+                    } else {
+                        None
+                    };
+                }
                 theme::install(ctx, self.settings.accent);
                 ctx.set_theme(self.settings.theme.preference());
                 for tab in &mut self.tabs {
@@ -941,6 +1054,36 @@ impl WedjatApp {
                             .desired_width(f32::INFINITY)
                             .code_editor(),
                     );
+                    if cfg!(windows) {
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .button("Phones and cameras…")
+                                .on_hover_text("Portable devices connected with MTP")
+                                .clicked()
+                            {
+                                self.devices = Some(wedjat_mtp::devices());
+                            }
+                            match &self.devices {
+                                Some(Ok(list)) if list.is_empty() => {
+                                    ui.label(egui::RichText::new("No devices connected.").weak());
+                                }
+                                Some(Ok(list)) => {
+                                    for d in list {
+                                        if ui.button(format!("＋ {}", d.name)).clicked() {
+                                            if !text.ends_with('\n') && !text.is_empty() {
+                                                text.push('\n');
+                                            }
+                                            text.push_str(&format!("mtp:{}", d.name));
+                                        }
+                                    }
+                                }
+                                Some(Err(e)) => {
+                                    ui.colored_label(ui.visuals().error_fg_color, e);
+                                }
+                                None => {}
+                            }
+                        });
+                    }
                     ui.horizontal(|ui| {
                         apply = ui.button("Apply").clicked();
                         cancel = ui.button("Cancel").clicked();
@@ -974,6 +1117,17 @@ impl eframe::App for WedjatApp {
         if self.indexes.poll() {
             running = true;
         }
+        let launches: Vec<crate::single::Launch> = self
+            .single
+            .as_ref()
+            .map(|l| l.launches.try_iter().collect())
+            .unwrap_or_default();
+        for launch in launches {
+            self.open_launch(ctx, launch);
+        }
+        if self.single.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(500));
+        }
         if self
             .indexes
             .info
@@ -991,9 +1145,29 @@ impl eframe::App for WedjatApp {
                 self.copy_job = None;
             }
         }
+        let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
         for tab in &mut self.tabs {
             tab.syntax_colouring = self.settings.syntax_colouring;
+            let was_running = tab.is_running();
             tab.poll();
+            if was_running && !tab.found_alerted && !tab.results.is_empty() {
+                tab.found_alerted = true;
+                if self.settings.sound_found {
+                    crate::alerts::play(crate::alerts::Event::Found, &self.settings.sound_file);
+                }
+            }
+            if was_running && !tab.is_running() {
+                if self.settings.sound_finished {
+                    crate::alerts::play(crate::alerts::Event::Finished, &self.settings.sound_file);
+                }
+                if self.settings.notify_finished && !focused {
+                    let found = tab.stats.map_or(0, |s| s.found_files);
+                    crate::alerts::notify(
+                        "Search finished",
+                        &format!("{found} found for “{}”", tab.title),
+                    );
+                }
+            }
             tab.refresh_view();
             running |= tab.is_running();
         }

@@ -8,7 +8,7 @@
 
 //! Console front end for Wedjat.
 
-mod args;
+use wedjat_cli::args;
 
 use args::{Action, Cli};
 use std::fs::OpenOptions;

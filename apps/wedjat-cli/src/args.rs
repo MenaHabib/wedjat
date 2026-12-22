@@ -104,6 +104,11 @@ How to match
       --text-cache             Cache converted document text for faster repeat searches
       --isolate-readers        Convert documents in a separate process (crash-safe)
       --reader-timeout <SECS>  Time limit per document with --isolate-readers (30)
+      --converter <EXT=CMD>    Convert files of these types with a program that prints text,
+                               e.g. dwg,dxf=dwg2txt {file} (repeatable)
+      --script <FILE>          Lua script with file_filter(path, name, param) and/or
+                               line_filter(number, text, param) functions
+      --script-param <TEXT>    Value passed to the script's filters as param
       --ocr                    Recognise text in pictures and scanned PDFs (needs Tesseract)
       --ocr-lang <LIST>        Tesseract languages, e.g. eng+deu (see --list-ocr-langs)
       --tesseract <PATH>       The Tesseract program (found automatically otherwise)
@@ -377,6 +382,34 @@ pub fn parse(args: &[String]) -> Result<Action, String> {
             "isolate-readers" => o.documents.isolate = true,
             "reader-timeout" => {
                 o.documents.timeout_secs = parse_num(&value()?, "--reader-timeout")? as u64;
+            }
+            "script" => {
+                let path = value()?;
+                let code = std::fs::read_to_string(&path)
+                    .map_err(|e| format!("cannot read script {path}: {e}"))?;
+                o.script
+                    .get_or_insert_with(wedjat_core::ScriptOptions::default)
+                    .code = code;
+            }
+            "script-param" => {
+                o.script
+                    .get_or_insert_with(wedjat_core::ScriptOptions::default)
+                    .param = value()?;
+            }
+            "converter" => {
+                let v = value()?;
+                let (exts, command) = v
+                    .split_once('=')
+                    .ok_or_else(|| format!("--converter needs EXTENSIONS=COMMAND, got '{v}'"))?;
+                o.documents.converters.push(wedjat_core::Converter {
+                    extensions: exts
+                        .split(',')
+                        .map(|e| e.trim().trim_start_matches('.').to_string())
+                        .filter(|e| !e.is_empty())
+                        .collect(),
+                    command: command.trim().to_string(),
+                    timeout_secs: 0,
+                });
             }
             "ocr" => o.documents.ocr.enabled = true,
             "ocr-lang" => {

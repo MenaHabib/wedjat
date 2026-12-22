@@ -31,9 +31,34 @@ struct OcrSetup {
     cache: Option<TextCache>,
 }
 
+/// How a file is turned into text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reader {
+    Builtin(Format),
+    /// One of the configured converter programs.
+    External(usize),
+}
+
+impl Reader {
+    pub fn id(self) -> &'static str {
+        match self {
+            Reader::Builtin(f) => f.id(),
+            Reader::External(_) => "converter",
+        }
+    }
+
+    pub fn label(self) -> String {
+        match self {
+            Reader::Builtin(f) => f.label().to_string(),
+            Reader::External(_) => "converted by an external program".into(),
+        }
+    }
+}
+
 /// Prepared document settings for one search.
 pub(crate) struct Documents {
     formats: HashSet<Format>,
+    converters: Vec<crate::model::Converter>,
     ocr: Option<OcrSetup>,
     /// Set once text recognition was wanted but Tesseract was not found, to warn only once.
     pub ocr_missing: AtomicBool,
@@ -75,7 +100,7 @@ impl Documents {
                 dir: opts
                     .cache_dir
                     .clone()
-                    .unwrap_or_else(CacheConfig::default_dir),
+                    .unwrap_or_else(crate::paths::cache_dir),
                 max_text_bytes: opts.cache_max_text_bytes,
                 expiry: Duration::from_secs(opts.cache_expiry_days.max(1) * 24 * 60 * 60),
             })
@@ -99,7 +124,7 @@ impl Documents {
                     let base = opts
                         .cache_dir
                         .clone()
-                        .unwrap_or_else(CacheConfig::default_dir);
+                        .unwrap_or_else(crate::paths::cache_dir);
                     let key = if languages.is_empty() {
                         "default".to_string()
                     } else {
@@ -122,7 +147,17 @@ impl Documents {
                     cache: cache.flatten(),
                 }
             });
+        let converters = if opts.enabled && !crate::policy::policy().disable_external_converters {
+            opts.converters
+                .iter()
+                .filter(|c| !c.command.trim().is_empty() && !c.extensions.is_empty())
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
         Documents {
+            converters,
             ocr_missing: AtomicBool::new(ocr_wanted && ocr.is_none()),
             ocr,
             formats,
@@ -131,6 +166,69 @@ impl Documents {
             helper,
             timeout: Duration::from_secs(opts.timeout_secs.max(1)),
             helper_missing: AtomicBool::new(opts.isolate && helper_path().is_none()),
+        }
+    }
+
+    /// How `path` is turned into text: a converter program for its type, else a built-in
+    /// reader.
+    pub fn reader_for(&self, path: &Path) -> Option<Reader> {
+        let ext = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase());
+        if let Some(ext) = ext
+            && let Some(i) = self.converters.iter().position(|c| {
+                c.extensions
+                    .iter()
+                    .any(|x| x.trim_start_matches('.').eq_ignore_ascii_case(&ext))
+            })
+        {
+            return Some(Reader::External(i));
+        }
+        self.format_for(path).map(Reader::Builtin)
+    }
+
+    /// The text of a file on disk through `reader`.
+    pub fn read(
+        &self,
+        reader: Reader,
+        path: &Path,
+        meta: Option<&Metadata>,
+    ) -> Result<String, String> {
+        match reader {
+            Reader::Builtin(f) => self.text(path, f, meta),
+            Reader::External(i) => {
+                let stamp = meta.map(Stamp::of);
+                if let (Some(cache), Some(stamp)) = (&self.cache, stamp)
+                    && let Some(text) = cache.get(path, stamp)
+                {
+                    return Ok(text);
+                }
+                let text = run_converter(&self.converters[i], path)?;
+                if let (Some(cache), Some(stamp)) = (&self.cache, stamp) {
+                    let _ = cache.put(path, stamp, &text);
+                }
+                Ok(text)
+            }
+        }
+    }
+
+    /// The text of a file held in memory (an archive or mail entry) through `reader`.
+    pub fn read_bytes(&self, reader: Reader, bytes: &[u8], name: &Path) -> Result<String, String> {
+        match reader {
+            Reader::Builtin(f) => self.text_from_bytes(f, bytes, name),
+            Reader::External(i) => {
+                let ext = name
+                    .extension()
+                    .map(|e| format!(".{}", e.to_string_lossy()))
+                    .unwrap_or_default();
+                let mut file = tempfile::Builder::new()
+                    .prefix("wedjat-convert-")
+                    .suffix(&ext)
+                    .tempfile()
+                    .map_err(|e| format!("cannot create a temporary file: {e}"))?;
+                std::io::Write::write_all(&mut file, bytes).map_err(|e| e.to_string())?;
+                run_converter(&self.converters[i], file.path())
+            }
         }
     }
 
@@ -313,6 +411,103 @@ fn join_texts(base: String, recognised: Result<String, String>) -> Result<String
     }
 }
 
+/// Runs a converter program on a file and returns what it writes to standard output.
+fn run_converter(c: &crate::model::Converter, path: &Path) -> Result<String, String> {
+    let words: Vec<String> = split_command(&c.command)
+        .into_iter()
+        .map(|w| w.replace("{file}", &path.display().to_string()))
+        .collect();
+    let (program, args) = words.split_first().ok_or("the converter has no command")?;
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let secs = if c.timeout_secs == 0 {
+        60
+    } else {
+        c.timeout_secs
+    };
+    let out = run_capture(cmd, Duration::from_secs(secs))
+        .map_err(|e| format!("converter {program}: {e}"))?;
+    Ok(decode(&out, false).text.into_owned())
+}
+
+/// Splits a command line into words; double quotes group words.
+pub(crate) fn split_command(cmd: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut cur = String::new();
+    let (mut quoted, mut has) = (false, false);
+    for c in cmd.chars() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                has = true;
+            }
+            c if c.is_whitespace() && !quoted => {
+                if has {
+                    words.push(std::mem::take(&mut cur));
+                    has = false;
+                }
+            }
+            c => {
+                cur.push(c);
+                has = true;
+            }
+        }
+    }
+    if has {
+        words.push(cur);
+    }
+    words
+}
+
+/// Runs a command with a time limit and returns its standard output.
+fn run_capture(mut cmd: Command, timeout: Duration) -> Result<Vec<u8>, String> {
+    let mut child = cmd.spawn().map_err(|e| format!("cannot start: {e}"))?;
+    let mut stdout = child.stdout.take().ok_or("no output")?;
+    let mut stderr = child.stderr.take().ok_or("no error output")?;
+    let out_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = (&mut stdout).take(MAX_HELPER_OUTPUT).read_to_end(&mut buf);
+        buf
+    });
+    let err_thread = std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = stderr.read_to_string(&mut s);
+        s
+    });
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() > timeout => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("stopped after {} s", timeout.as_secs()));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Err(e) => return Err(e.to_string()),
+        }
+    };
+    let out = out_thread.join().unwrap_or_default();
+    let err = err_thread.join().unwrap_or_default();
+    if status.success() {
+        Ok(out)
+    } else {
+        let last = err
+            .lines()
+            .map(str::trim)
+            .rfind(|l| !l.is_empty())
+            .unwrap_or("");
+        Err(if last.is_empty() {
+            format!("failed ({status})")
+        } else {
+            last.to_string()
+        })
+    }
+}
+
 /// Reads documents the way searches do, for programs that read many files (such as the
 /// indexer): which files have a reader, and their text.
 pub struct DocumentReader(Documents);
@@ -324,14 +519,14 @@ impl DocumentReader {
 
     /// Whether `path` is read through a document reader (or text recognition).
     pub fn reads(&self, path: &Path) -> bool {
-        self.0.format_for(path).is_some()
+        self.0.reader_for(path).is_some()
     }
 
     /// The text of a document on disk.
     pub fn text(&self, path: &Path) -> Result<String, String> {
-        let format = self.0.format_for(path).ok_or("not a document")?;
+        let reader = self.0.reader_for(path).ok_or("not a document")?;
         let meta = std::fs::metadata(path).ok();
-        self.0.text(path, format, meta.as_ref())
+        self.0.read(reader, path, meta.as_ref())
     }
 
     /// Whether text recognition was wanted but the Tesseract program was not found.
@@ -417,11 +612,11 @@ fn run_helper(
 /// a short description of how it was read.
 pub fn read_document(path: &Path, opts: &DocumentOptions) -> Result<(String, String), String> {
     let docs = Documents::build(opts, false);
-    if let Some(format) = docs.format_for(path) {
+    if let Some(reader) = docs.reader_for(path) {
         let meta = std::fs::metadata(path).ok();
         return docs
-            .text(path, format, meta.as_ref())
-            .map(|t| (t, format.label().to_string()));
+            .read(reader, path, meta.as_ref())
+            .map(|t| (t, reader.label()));
     }
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let decoded = decode(&bytes, false);

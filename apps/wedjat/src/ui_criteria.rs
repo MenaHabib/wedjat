@@ -466,6 +466,38 @@ pub fn options_drawer(app: &mut WedjatApp, ui: &mut Ui) {
                     .on_hover_text("Faster repeat searches of the same documents");
                 ui.checkbox(&mut d.isolate, "Convert in a separate process")
                     .on_hover_text("A damaged file cannot crash Wedjat; slightly slower");
+                ui.label(RichText::new("Converter programs").small().strong().weak())
+                    .on_hover_text("Programs that print a file's text; {file} is replaced by its path");
+                let mut remove = None;
+                for (i, c) in d.converters.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        let mut exts = c.extensions.join(",");
+                        if ui
+                            .add(egui::TextEdit::singleline(&mut exts).hint_text("dwg,dxf").desired_width(70.0))
+                            .changed()
+                        {
+                            c.extensions = exts
+                                .split(',')
+                                .map(|e| e.trim().trim_start_matches('.').to_string())
+                                .filter(|e| !e.is_empty())
+                                .collect();
+                        }
+                        ui.add(
+                            egui::TextEdit::singleline(&mut c.command)
+                                .hint_text("program {file}")
+                                .desired_width(150.0),
+                        );
+                        if ui.small_button("✕").clicked() {
+                            remove = Some(i);
+                        }
+                    });
+                }
+                if let Some(i) = remove {
+                    d.converters.remove(i);
+                }
+                if ui.small_button("＋ Add converter").clicked() {
+                    d.converters.push(wedjat_core::Converter::default());
+                }
                 ui.label(RichText::new("Formats").small().strong().weak());
                 for format in wedjat_core::DocumentFormat::ALL {
                     if format == wedjat_core::DocumentFormat::Html {
@@ -616,6 +648,55 @@ pub fn options_drawer(app: &mut WedjatApp, ui: &mut Ui) {
                     ui.checkbox(&mut c.strip_html, "Search HTML bodies as plain text");
                 });
             });
+        });
+        section(ui, "Script filter", false, |ui| {
+            if wedjat_core::policy::policy().disable_scripts {
+                ui.label(RichText::new("Scripts are turned off by your administrator.").weak());
+                return;
+            }
+            ui.label(
+                RichText::new("Lua: file_filter(path, name, param) and line_filter(number, text, param) return true to keep.")
+                    .small()
+                    .weak(),
+            );
+            ui.add(
+                egui::TextEdit::multiline(&mut f.script_code)
+                    .code_editor()
+                    .desired_rows(8)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("-- no script"),
+            );
+            ui.horizontal(|ui| {
+                ui.label("param");
+                ui.add(egui::TextEdit::singleline(&mut f.script_param).desired_width(120.0));
+            });
+            ui.horizontal(|ui| {
+                if ui.small_button("Example").clicked() {
+                    f.script_code = wedjat_script::EXAMPLE.to_string();
+                }
+                if ui.small_button("Load…").clicked()
+                    && let Some(p) = rfd::FileDialog::new().add_filter("Lua script", &["lua"]).pick_file()
+                    && let Ok(code) = std::fs::read_to_string(p)
+                {
+                    f.script_code = code;
+                }
+                if ui.small_button("Save…").clicked()
+                    && let Some(p) = rfd::FileDialog::new()
+                        .add_filter("Lua script", &["lua"])
+                        .set_file_name("filter.lua")
+                        .save_file()
+                {
+                    let _ = std::fs::write(p, &f.script_code);
+                }
+                if ui.small_button("Clear").clicked() {
+                    f.script_code.clear();
+                }
+            });
+            if !f.script_code.trim().is_empty()
+                && let Err(e) = wedjat_script::Script::compile(&f.script_code, &f.script_param)
+            {
+                ui.colored_label(ui.visuals().error_fg_color, RichText::new(e).small());
+            }
         });
         section(ui, "Index", false, |ui| {
             ui.label(

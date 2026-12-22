@@ -90,6 +90,13 @@ fn walk_root(
     if shared.is_excluded(&root.base) {
         return;
     }
+    if !shared.rules.may_enter(&root.base) {
+        visit(WalkEvent::Error {
+            path: Some(root.base.clone()),
+            message: "this location may not be searched (administrator policy)".into(),
+        });
+        return;
+    }
     let parts = root.parts.len();
     // A location that is a single file is reported directly: starting a walker (with its
     // threads) for each of thousands of listed files would cost far more than the search.
@@ -97,7 +104,11 @@ fn walk_root(
         && let Ok(metadata) = std::fs::metadata(&root.base)
         && metadata.is_file()
     {
-        if shared.only_under.is_empty() || passes_include(shared, &root.base, &root.base, false) {
+        let allowed = shared.rules.permits(&root.base);
+        if allowed
+            && (shared.only_under.is_empty()
+                || passes_include(shared, &root.base, &root.base, false))
+        {
             visit(WalkEvent::Entry(Entry {
                 path: root.base.clone(),
                 depth: 0,
@@ -125,7 +136,10 @@ fn walk_root(
         }
         let is_dir = entry.file_type().is_some_and(|t| t.is_dir());
         if !is_dir {
-            return true;
+            return filter_data.rules.permits(entry.path());
+        }
+        if !filter_data.rules.may_enter(entry.path()) {
+            return false;
         }
         let name = entry.file_name().to_string_lossy();
         if filter_data.skip.iter().any(|f| f.is_match(&name)) {
@@ -167,6 +181,10 @@ fn walk_root(
                 return WalkState::Continue;
             }
             if include && !passes_include(&shared, &base, entry.path(), is_dir) {
+                return WalkState::Continue;
+            }
+            if is_dir && !shared.rules.permits(entry.path()) {
+                // A folder above an allowed folder: walked through, not reported.
                 return WalkState::Continue;
             }
             let metadata = entry.metadata().ok();

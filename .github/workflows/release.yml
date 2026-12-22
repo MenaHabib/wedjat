@@ -60,6 +60,12 @@ jobs:
           for bin in wedjat wedjat-cli wedjat-reader wedjat-idx; do
             cp "target/${{ matrix.target }}/release/${bin}${ext}" "dist/$name/"
           done
+          for lib in wedjat.dll libwedjat.so libwedjat.dylib; do
+            if [ -f "target/${{ matrix.target }}/release/$lib" ]; then
+              cp "target/${{ matrix.target }}/release/$lib" "dist/$name/"
+            fi
+          done
+          cp -r bindings "dist/$name/"
           cp LICENSE README.md TRADEMARKS.md "dist/$name/"
           cd dist
           if [[ "${{ matrix.target }}" == *windows* ]]; then

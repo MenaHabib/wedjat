@@ -16,6 +16,8 @@ mod containers;
 mod documents;
 mod engine;
 mod model;
+pub mod paths;
+pub mod policy;
 
 pub use containers::{
     EntryText, VirtualItem, extract_virtual_temp, for_each_entry, read_virtual,

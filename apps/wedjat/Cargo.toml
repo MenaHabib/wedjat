@@ -19,6 +19,8 @@ wedjat-core.workspace = true
 wedjat-report.workspace = true
 wedjat-index.workspace = true
 wedjat-ocr.workspace = true
+wedjat-script.workspace = true
+wedjat-mtp.workspace = true
 wedjat-expr.workspace = true
 wedjat-match.workspace = true
 eframe.workspace = true
@@ -29,7 +31,12 @@ dirs.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 rfd.workspace = true
+notify-rust.workspace = true
 image.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+winreg.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

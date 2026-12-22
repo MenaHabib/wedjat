@@ -37,6 +37,22 @@ pub fn read_virtual(
     source: &VirtualSource,
     opts: &ContainerOptions,
 ) -> Result<VirtualItem, String> {
+    let container = source.container.to_string_lossy();
+    if let Some(device) = container.strip_prefix("mtp:") {
+        // A file on a portable device: chain is [object id, file name].
+        let id = source.chain.first().ok_or("missing device item")?;
+        let name = source
+            .chain
+            .get(1)
+            .cloned()
+            .unwrap_or_else(|| "item".into());
+        let data = wedjat_mtp::read(device, id, opts.max_entry_bytes)?;
+        return Ok(VirtualItem {
+            file_name: safe_file_name(&name),
+            data,
+            message: false,
+        });
+    }
     let item = wedjat_container::find(&source.container, &source.chain, &container_options(opts))?;
     if item.is_dir {
         return Err("this entry is a folder".into());
@@ -70,10 +86,10 @@ pub fn read_virtual_document(
     let item = read_virtual(source, containers)?;
     if !item.message {
         let docs = Documents::new_for_display(documents);
-        if let Some(format) = docs.format_for(Path::new(&item.file_name)) {
+        if let Some(reader) = docs.reader_for(Path::new(&item.file_name)) {
             return docs
-                .text_from_bytes(format, &item.data, Path::new(&item.file_name))
-                .map(|t| (t, format.label().to_string()));
+                .read_bytes(reader, &item.data, Path::new(&item.file_name))
+                .map(|t| (t, reader.label()));
         }
     }
     let decoded = decode(&item.data, false);
@@ -214,8 +230,8 @@ fn expand_entries(
             None
         } else if item.message {
             Some(decode(&item.data, false).text.into_owned())
-        } else if let Some(format) = docs.format_for(Path::new(&file_name)) {
-            docs.text_from_bytes(format, &item.data, Path::new(&file_name))
+        } else if let Some(reader) = docs.reader_for(Path::new(&file_name)) {
+            docs.read_bytes(reader, &item.data, Path::new(&file_name))
                 .ok()
         } else if wedjat_match::encoding::is_binary(&item.data) {
             None

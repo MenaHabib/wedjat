@@ -13,7 +13,7 @@
 | Telemetry | None |
 | Archives | ZIP/JAR, 7Z, TAR, GZ, BZ2, XZ. RAR is not in official builds (the unrar library's license is non-free) |
 | PDF | Pure-Rust reader now; a bundled pdfium reader planned for page-accurate text |
-| Scripting | Lua (mlua), with the backend (LuaJIT / Lua 5.4 / Luau) picked by benchmark in M9 |
+| Scripting | Lua 5.4 (mlua), sandboxed. Picked by benchmark in M9: Lua 5.4, LuaJIT and Luau were within 2x of each other for filter calls; Lua 5.4 builds reliably on every target |
 | API | `wedjat-core` Rust crate, a stable C ABI with a C# wrapper, external converter plug-ins; Python bindings after 1.0 |
 
 ## Workspace layout (target)
@@ -65,8 +65,11 @@ apps/
   interface, `wedjat-idx`. Still open: trying shared indexes on a real network share.
 - [x] **M8 OCR:** Tesseract component, languages, OCR cache, skipping PDFs that already have text.
   Still open: JBIG2 page images; shipping Tesseract with the installers (M10).
-- [ ] **M9 Integration:** shell integration on each OS, alerts, external editors, Lua hooks, policies, single instance,
+- [x] **M9 Integration:** shell integration on each OS, alerts, external editors, Lua hooks, policies, single instance,
   portable mode, C ABI + C# wrapper, converter plug-ins, Windows portable-device (MTP) search.
+  Still open: Finder integration (with the macOS bundle in M10); replacing the Windows system search; trying MTP
+  with a real device. Moved to M10: memory-use limit, process priority, accented letters inside regular-expression
+  character ranges.
 - [ ] **M10 Release 1.0:** installers, documentation, feature audit against [FEATURES.md](FEATURES.md).
 - [ ] **After 1.0:** Python bindings; more UI languages.
 

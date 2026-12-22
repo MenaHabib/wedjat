@@ -100,6 +100,19 @@ pub struct Settings {
     pub clear_history_on_exit: bool,
     /// Open the last search's criteria at start.
     pub restore_last_search: bool,
+    /// Command that opens a file in an editor at a line (`{file}`, `{line}`, `{folder}`);
+    /// empty = no editor.
+    pub editor: String,
+    /// Play a sound when a search finishes.
+    pub sound_finished: bool,
+    /// Play a sound when a search finds its first result.
+    pub sound_found: bool,
+    /// Sound file to play instead of the system's sound (empty = system sound).
+    pub sound_file: String,
+    /// Show a desktop notification when a search finishes while Wedjat is in the background.
+    pub notify_finished: bool,
+    /// Open further launches as tabs in the running window.
+    pub single_window: bool,
 }
 
 impl Default for Settings {
@@ -113,6 +126,12 @@ impl Default for Settings {
             history_size: 20,
             clear_history_on_exit: false,
             restore_last_search: true,
+            editor: String::new(),
+            sound_finished: false,
+            sound_found: false,
+            sound_file: String::new(),
+            notify_finished: true,
+            single_window: false,
         }
     }
 }
@@ -165,6 +184,91 @@ pub fn window(ctx: &egui::Context, open: &mut bool, s: &mut Settings) -> bool {
                     ui.end_row();
                     ui.label("Viewer");
                     ui.checkbox(&mut s.syntax_colouring, "Colour source code");
+                    ui.end_row();
+                    ui.label("Editor");
+                    ui.vertical(|ui| {
+                        egui::ComboBox::from_id_salt("editor_preset")
+                            .selected_text(
+                                crate::platform::EDITORS
+                                    .iter()
+                                    .find(|(_, c)| *c == s.editor)
+                                    .map_or(if s.editor.is_empty() { "None" } else { "Custom" }, |(n, _)| *n),
+                            )
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut s.editor, String::new(), "None");
+                                for (name, cmd) in crate::platform::EDITORS {
+                                    ui.selectable_value(&mut s.editor, (*cmd).to_string(), *name);
+                                }
+                            });
+                        ui.add(
+                            egui::TextEdit::singleline(&mut s.editor)
+                                .hint_text("command, e.g. myeditor +{line} \"{file}\"")
+                                .desired_width(320.0),
+                        );
+                        ui.label(
+                            egui::RichText::new("{file}, {line} and {folder} are replaced when a file is opened.")
+                                .small()
+                                .weak(),
+                        );
+                    });
+                    ui.end_row();
+                    ui.label("Alerts");
+                    ui.vertical(|ui| {
+                        ui.checkbox(&mut s.notify_finished, "Notify me when a search finishes in the background");
+                        ui.checkbox(&mut s.sound_finished, "Sound when a search finishes");
+                        ui.checkbox(&mut s.sound_found, "Sound when the first result is found");
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut s.sound_file)
+                                    .hint_text("system sound")
+                                    .desired_width(220.0),
+                            );
+                            if ui.small_button("…").clicked()
+                                && let Some(p) = rfd::FileDialog::new()
+                                    .add_filter("Sound", &["wav", "ogg", "oga", "aiff", "mp3"])
+                                    .pick_file()
+                            {
+                                s.sound_file = p.display().to_string();
+                            }
+                            if ui.small_button("▶ Try").clicked() {
+                                crate::alerts::play(crate::alerts::Event::Finished, &s.sound_file);
+                            }
+                        });
+                    });
+                    ui.end_row();
+                    ui.label("Window");
+                    ui.checkbox(&mut s.single_window, "Open further launches as tabs in this window");
+                    ui.end_row();
+                    ui.label("Folders");
+                    ui.vertical(|ui| {
+                        let mode = wedjat_core::paths::mode();
+                        ui.label(egui::RichText::new(format!("Using {}", mode.describe())).small());
+                        for (label, dir) in [
+                            ("Settings", wedjat_core::paths::config_dir()),
+                            ("Indexes", wedjat_core::paths::data_dir()),
+                            ("Cache", wedjat_core::paths::cache_dir()),
+                        ] {
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new(format!("{label}: {}", dir.display())).small().weak());
+                                if ui.small_button("Open").clicked() {
+                                    let _ = std::fs::create_dir_all(&dir);
+                                    let _ = crate::platform::open(&dir);
+                                }
+                            });
+                        }
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "For portable use, put a file named “{}” next to the program; or set WEDJAT_HOME.",
+                                wedjat_core::paths::PORTABLE_MARKER
+                            ))
+                            .small()
+                            .weak(),
+                        );
+                        let p = wedjat_core::policy::policy();
+                        if let Some(src) = &p.source {
+                            ui.label(egui::RichText::new(format!("Administrator policy: {src}")).small());
+                        }
+                    });
                     ui.end_row();
                     ui.label("History");
                     ui.vertical(|ui| {
