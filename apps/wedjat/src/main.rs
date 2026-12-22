@@ -20,6 +20,7 @@ mod favourites;
 mod form;
 mod format;
 mod history;
+mod icon;
 mod platform;
 mod saved;
 mod settings;
@@ -77,6 +78,7 @@ fn native_options(renderer: eframe::Renderer) -> eframe::NativeOptions {
     eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Wedjat")
+            .with_icon(icon::window())
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([760.0, 480.0]),
         renderer,
@@ -89,7 +91,11 @@ fn run(renderer: eframe::Renderer, startup: Startup) -> eframe::Result {
     eframe::run_native(
         "Wedjat",
         native_options(renderer),
-        Box::new(move |cc| Ok(Box::new(app::WedjatApp::new(cc, startup)))),
+        Box::new(move |cc| {
+            #[cfg(windows)]
+            icon::set_window_icons(cc);
+            Ok(Box::new(app::WedjatApp::new(cc, startup)))
+        }),
     )
 }
 

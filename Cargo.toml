@@ -65,8 +65,10 @@ windows = { version = "0.62", features = ["Win32_Devices_PortableDevices", "Win3
 plist = "1.11"
 notify-rust = "4.19"
 mlua = { version = "0.12", features = ["lua54", "vendored"] }
-windows-sys = { version = "0.61", features = ["Win32_Media_Audio", "Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_System_Diagnostics_Debug", "Win32_UI_Shell"] }
+windows-sys = { version = "0.61", features = ["Win32_UI_HiDpi", "Win32_Media_Audio", "Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_System_Diagnostics_Debug", "Win32_UI_Shell"] }
 getrandom = "0.4"
+raw-window-handle = "0.6"
+embed-resource = "3.0"
 lopdf = { version = "0.42", default-features = false }
 notify-debouncer-full = "0.8"
 rfd = "0.18"

@@ -63,12 +63,8 @@ pub fn show(app: &mut WedjatApp, ui: &mut Ui) {
     if tab.results.is_empty() {
         ui.vertical_centered(|ui| {
             ui.add_space(ui.available_height() * 0.28);
-            ui.label(
-                RichText::new("👁")
-                    .size(56.0)
-                    .color(crate::theme::accent().color()),
-            );
-            ui.add_space(6.0);
+            crate::icon::eye(ui, 64.0, crate::theme::accent().color());
+            ui.add_space(10.0);
             let (title, hint) = if tab.is_running() {
                 ("Searching…", "Results appear here as they are found.")
             } else if tab.stats.is_some() {

@@ -19,5 +19,8 @@ wedjat-index.workspace = true
 wedjat-expr.workspace = true
 wedjat-report.workspace = true
 
+[build-dependencies]
+embed-resource.workspace = true
+
 [lints]
 workspace = true

@@ -108,10 +108,11 @@ fn play_default(event: Event) {
 pub fn notify(title: &str, body: &str) {
     let (title, body) = (title.to_string(), body.to_string());
     std::thread::spawn(move || {
-        let _ = notify_rust::Notification::new()
-            .summary(&title)
-            .body(&body)
-            .appname("Wedjat")
-            .show();
+        let mut n = notify_rust::Notification::new();
+        n.summary(&title).body(&body).appname("Wedjat");
+        // Known once the menu entries are added (see `shell`).
+        #[cfg(not(any(windows, target_os = "macos")))]
+        n.icon("wedjat");
+        let _ = n.show();
     });
 }

@@ -646,8 +646,9 @@ impl WedjatApp {
 
     fn menu_bar(&mut self, ui: &mut Ui) {
         egui::MenuBar::new().ui(ui, |ui| {
+            crate::icon::eye(ui, 16.0, theme::accent().color());
             ui.label(
-                egui::RichText::new("👁 Wedjat")
+                egui::RichText::new("Wedjat")
                     .strong()
                     .color(theme::accent().color()),
             );

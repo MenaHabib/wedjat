@@ -141,7 +141,16 @@ mod imp {
         ]
     }
 
-    fn write(path: &PathBuf, text: &str, executable: bool) -> Result<(), String> {
+    /// The application icon, in the sizes that menus and file managers use.
+    fn icons() -> impl Iterator<Item = (usize, PathBuf)> {
+        let d = data_home().join("icons").join("hicolor");
+        [16, 24, 32, 48, 64, 128, 256].into_iter().map(move |s| {
+            let folder = d.join(format!("{s}x{s}")).join("apps");
+            (s, folder.join("wedjat.png"))
+        })
+    }
+
+    fn write(path: &PathBuf, text: impl AsRef<[u8]>, executable: bool) -> Result<(), String> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
@@ -193,11 +202,15 @@ mod imp {
             return Err("the path of the Wedjat program contains control characters".into());
         }
         let exe = exec_word(&program);
+        for (size, path) in icons() {
+            let pixels = crate::icon::tile(crate::icon::Tile::Night, size);
+            write(&path, crate::icon::png(&pixels, size)?, false)?;
+        }
         let f = files();
         write(
             &f[0],
-            &format!(
-                "[Desktop Entry]\nType=Application\nName=Wedjat\nComment=Find files by name and content\nExec={exe} --open %f\nIcon=system-search\nTerminal=false\nCategories=Utility;FileTools;\nMimeType=application/x-wedjat-search;application/x-wedjat-tab;application/x-wedjat-workspace;\n"
+            format!(
+                "[Desktop Entry]\nType=Application\nName=Wedjat\nComment=Find files by name and content\nExec={exe} --open %f\nIcon=wedjat\nStartupWMClass=Wedjat\nTerminal=false\nCategories=Utility;FileTools;\nMimeType=application/x-wedjat-search;application/x-wedjat-tab;application/x-wedjat-workspace;\n"
             ),
             false,
         )?;
@@ -205,30 +218,30 @@ mod imp {
             &f[1],
             r#"<?xml version="1.0" encoding="UTF-8"?>
 <mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
-  <mime-type type="application/x-wedjat-search"><comment>Wedjat saved search</comment><glob pattern="*.wedjat-search"/></mime-type>
-  <mime-type type="application/x-wedjat-tab"><comment>Wedjat saved tab</comment><glob pattern="*.wedjat-tab"/></mime-type>
-  <mime-type type="application/x-wedjat-workspace"><comment>Wedjat workspace</comment><glob pattern="*.wedjat-workspace"/></mime-type>
+  <mime-type type="application/x-wedjat-search"><comment>Wedjat saved search</comment><icon name="wedjat"/><glob pattern="*.wedjat-search"/></mime-type>
+  <mime-type type="application/x-wedjat-tab"><comment>Wedjat saved tab</comment><icon name="wedjat"/><glob pattern="*.wedjat-tab"/></mime-type>
+  <mime-type type="application/x-wedjat-workspace"><comment>Wedjat workspace</comment><icon name="wedjat"/><glob pattern="*.wedjat-workspace"/></mime-type>
 </mime-info>
 "#,
             false,
         )?;
         write(
             &f[2],
-            &format!(
-                "[Desktop Entry]\nType=Service\nMimeType=inode/directory;\nActions=wedjatSearch;\n\n[Desktop Action wedjatSearch]\nName={MENU_LABEL}\nIcon=system-search\nExec={exe} %f\n"
+            format!(
+                "[Desktop Entry]\nType=Service\nMimeType=inode/directory;\nActions=wedjatSearch;\n\n[Desktop Action wedjatSearch]\nName={MENU_LABEL}\nIcon=wedjat\nExec={exe} %f\n"
             ),
             true,
         )?;
         write(
             &f[3],
-            &format!(
-                "[Nemo Action]\nName={MENU_LABEL}\nComment=Search this folder with Wedjat\nExec={exe} %F\nIcon-Name=system-search\nSelection=any\nExtensions=dir;\n"
+            format!(
+                "[Nemo Action]\nName={MENU_LABEL}\nComment=Search this folder with Wedjat\nExec={exe} %F\nIcon-Name=wedjat\nSelection=any\nExtensions=dir;\n"
             ),
             false,
         )?;
         write(
             &f[4],
-            &format!(
+            format!(
                 "#!/bin/sh
 # Search the selected folders (or the current one) with Wedjat.
 set --
@@ -249,7 +262,7 @@ exec {} \"$@\"
     }
 
     pub fn uninstall() -> Result<String, String> {
-        for f in files() {
+        for f in files().into_iter().chain(icons().map(|(_, p)| p)) {
             let _ = std::fs::remove_file(f);
         }
         refresh();
