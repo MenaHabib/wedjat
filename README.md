@@ -135,6 +135,12 @@ gpg --verify SHA256SUMS.asc SHA256SUMS
 sha256sum --check --ignore-missing SHA256SUMS
 ```
 
+On Windows, instead of the last command, compare the checksum of your download with its line in `SHA256SUMS`:
+
+```powershell
+Get-FileHash wedjat-1.0.0-beta.1-windows-x64-setup.exe
+```
+
 ## License
 
 Wedjat is free and open-source software under the [GNU Affero General Public License v3.0 only](LICENSE)

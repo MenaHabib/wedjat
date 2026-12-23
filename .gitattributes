@@ -3,3 +3,5 @@
 *.ico binary
 *.icns binary
 *.png binary
+# Somebody else's library, with small changes.
+vendor/** linguist-vendored

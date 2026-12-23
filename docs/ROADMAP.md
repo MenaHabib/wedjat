@@ -48,22 +48,22 @@ A tick means that the milestone's main work is built. What is still open is name
 tests pass on Windows, macOS and Linux.
 
 - [x] **M0 Foundation:** licensing (AGPL, trademarks), contribution and security policies, CI on
-  Windows/macOS/Linux (started by hand, to save Actions minutes), dependency license gate, signed release
+  Windows/macOS/Linux (started by hand), dependency license gate, signed release
   workflow, workspace skeleton.
 - [x] **M1 Engine + CLI:** traversal; every file-name and content expression type and operator; location syntax; date,
   size and attribute filters; encodings; scheduling methods; threading; statistics; the command-line tool.
 - [x] **M2 GUI core:** search bar with name, text and locations; options drawer; search tabs; result table with
   sorting, per-column filters and file-type icons; detail pane (matches, viewer, overview) shown on selection; file
   viewer with a second search and an overview bar; history; light and dark themes; GPU rendering with an OpenGL
-  fallback. Checked on Linux; Windows and macOS builds still to be checked.
+  fallback.
 - [x] **M3 Documents:** Word, Excel and PowerPoint (current and 97–2003 formats), OpenDocument, PDF, RTF, HTML
   (text only, optional), EPUB, MOBI, OneNote, image metadata; raw-data fallback; readers isolated in a helper
   process (optional, with a time limit); compressed text cache; formats switchable one by one; documents shown as
-  text with highlights in the viewer; image gallery. Still to come:
-  previews that keep the original document layout.
+  text with highlights in the viewer; image gallery; PDF pages as
+  they look. Still open: the same for other documents.
 - [x] **M4 Archives + email:** archives as virtual folders, copying out of archives, PST/MSG/EML/MBOX with attachments.
 - [x] **M5 Productivity:** favourites, back/forward through searches, refining within results, saved tabs,
-  assistants, term colours, syntax colouring, themes. Still open: a new search from text selected with the mouse.
+  assistants, term colours, syntax colouring, themes, a new search from selected text.
 - [x] **M6 Output:** export formats and encodings, XSLT, the reports, printing and preview, copying found files.
 - [x] **M7 Indexing:** indexes and groups, scheduler and monitor, shared indexes, an indexes window, index search
   interface, `wedjat-idx`. Still open: trying shared indexes on a real network share.

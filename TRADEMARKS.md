@@ -1,8 +1,8 @@
 # Trademark policy
 
 "Wedjat" as the name of this software, and the Wedjat logos and icons, identify the official project maintained by
-Mena Nabil Habib. The software license (AGPL-3.0) covers the code. **It does not grant any right
-to use the project's name or logos.** This policy says what is fine and what is not.
+Mena Nabil Habib. The software license (AGPL-3.0) covers the code. **It does not grant any right to use the
+project's name or logos.** This policy says what is fine and what is not.
 
 ## Allowed without asking
 
