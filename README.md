@@ -75,7 +75,7 @@ wedjat-idx create docs ~/Documents
 ```
 
 ```bash
-wedjat-cli --index docs -t "invoice AND paid"
+wedjat-cli --index docs ~/Documents -t "invoice AND paid"
 ```
 
 ```bash
@@ -115,12 +115,13 @@ Release files on GitHub Releases come with a `SHA256SUMS` file, signed with the 
 
 - Key: `Wedjat Release Signing (Mena Nabil Habib)` (Ed25519)
 - Fingerprint: `CF08 1BC7 6573 C725 96D4  0EB9 7B4B 1E5C 8BA9 F599`
-- Public key: [docs/release-signing-key.asc](docs/release-signing-key.asc)
+- Public key: `wedjat-release-public-key.asc` in each release, or [docs/release-signing-key.asc](docs/release-signing-key.asc)
+  here
 
 Import the key once, check that its fingerprint matches the one above, then verify the checksum file and your download:
 
 ```bash
-gpg --import release-signing-key.asc
+gpg --import wedjat-release-public-key.asc
 ```
 
 ```bash

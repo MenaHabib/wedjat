@@ -44,8 +44,8 @@ apps/
 ## Milestones
 
 A tick means that the milestone's main work is built. What is still open is named with it, and unticked in
-[FEATURES.md](FEATURES.md). So far everything was tried on Linux, and the Windows programs with Wine; the automatic
-tests pass on Windows, macOS and Linux.
+[FEATURES.md](FEATURES.md). So far everything was tried on Linux, and the Windows programs with Wine; an early
+trial version also ran on a real Windows PC. The automatic tests pass on Windows, macOS and Linux.
 
 - [x] **M0 Foundation:** licensing (AGPL, trademarks), contribution and security policies, CI on
   Windows/macOS/Linux (started by hand), dependency license gate, signed release
