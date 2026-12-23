@@ -1,7 +1,22 @@
-# Wedjat
+# Wedjat: fast file search for Windows and Linux
 
-**Wedjat** is a fast, cross-platform desktop tool for finding files by name, by content and by metadata, written in Rust.
-It is named after the wedjat, the ancient Egyptian Eye of Horus, whose name means "the whole one".
+**Find files by name and by what is inside them.** Wedjat searches the text of Word, Excel, PowerPoint and PDF files,
+Outlook mail, ZIP archives, source code and even scanned pages, and shows every match in its place. It runs on your own
+computer, sends nothing anywhere, and is free and open source.
+
+![Wedjat with search results on the left and the matching lines of a PDF file on the right](assets/readme/search.png)
+
+- **Search inside documents:** Office, OpenDocument, PDF, RTF, EPUB and more, without opening them.
+- **Search mail and archives:** Outlook PST, OST and MSG files, EML, MBOX, ZIP, 7z and TAR, with attachments.
+- **Search scans and pictures** with text recognition (OCR), in English, Arabic and many other languages.
+- **Ask precisely:** wildcards, regular expressions, AND, OR and NOT, words near each other, dates and sizes.
+- **See the matches:** marked lines, whole files, and PDF pages as they really look.
+- **Fast without an index,** and faster still with one, for folders that you search often.
+
+![A PDF page in Wedjat with the found words marked](assets/readme/pdf-pages.png)
+
+Wedjat is written in Rust. It is named after the wedjat, the ancient Egyptian Eye of Horus, whose name means "the whole
+one".
 
 > **Status: beta.** All features planned for version 1.0 work, apart from a few listed in
 > [docs/ROADMAP.md](docs/ROADMAP.md). Windows and Linux come first; macOS follows.
@@ -14,7 +29,7 @@ Get Wedjat from the [releases page](https://github.com/MenaHabib/wedjat/releases
 Windows shows a warning when you start the installer, because it has no paid signature: choose "More info", then "Run
 anyway". See [Verifying downloads](#verifying-downloads) for checking that a file is really from this project.
 
-## Goals
+## Features in detail
 
 - **Speed first.** Parallel directory walking and multi-threaded content matching, with results streamed to the UI
   while the search runs.
@@ -28,7 +43,7 @@ anyway". See [Verifying downloads](#verifying-downloads) for checking that a fil
 - **Share results.** Reports, printing, CSV/HTML/text/tab-separated/XML export, custom XSLT formats, and copying found
   files to a folder or ZIP.
 - **Optional indexing** for instant repeat searches.
-- **Windows, macOS and Linux**, with a GUI (egui), a console tool and a C API.
+- **Windows and Linux** (macOS to follow), with a desktop app, console tools and a C API.
 
 The full feature checklist is in [docs/FEATURES.md](docs/FEATURES.md).
 
