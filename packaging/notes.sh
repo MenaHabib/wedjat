@@ -21,7 +21,18 @@ if [ -z "$part" ]; then
   echo "::error::CHANGELOG.md has no part \"## $version\"" >&2
   exit 1
 fi
-printf '%s\n\n' "$part"
+# GitHub shows each line break of a release text, so paragraphs and list items become one line.
+unwrap() {
+  awk '
+    function flush() { if (held != "") print held; held = "" }
+    /^$/ || /^[#|]/ { flush(); print; next }
+    /^- / { flush(); held = $0; next }
+    { sub(/^ +/, ""); held = (held == "" ? $0 : held " " $0) }
+    END { flush() }
+  '
+}
+
+printf '%s\n\n' "$part" | unwrap
 
 echo "## Which file?"
 echo
@@ -44,7 +55,7 @@ row "Other Linux systems" "wedjat-$version-linux-x86_64.tar.gz"
 row "Other Linux systems on ARM" "wedjat-$version-linux-aarch64.tar.gz"
 row "Mac with Apple silicon" "wedjat-$version-macos-arm64.dmg"
 row "Mac with an Intel processor" "wedjat-$version-macos-x64.dmg"
-cat << 'END'
+unwrap << 'END'
 
 **Windows shows a warning** when you start the installer, because it has no paid signature: choose "More info", then
 "Run anyway". To check that a file is really from this project, see "Verifying downloads" in the
