@@ -1,7 +1,11 @@
 name: CI
 
-# Runs only when started by hand (Actions tab > CI > Run workflow), to save Actions minutes.
+# Runs for every change of main and every pull request, or by hand (Actions tab > CI > Run
+# workflow). It gets no secrets, and may only read the repository.
 on:
+  push:
+    branches: [main]
+  pull_request:
   workflow_dispatch:
 
 permissions:
