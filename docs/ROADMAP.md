@@ -10,7 +10,7 @@
 | Scope | The full feature set in [FEATURES.md](FEATURES.md), indexing included |
 | Distribution | GitHub Releases, artifacts GPG-signed with the maintainer's key: a Windows installer (NSIS) and ZIP, macOS disk images, `.deb`, `.rpm` and `.tar.gz`. No paid code-signing certificates, so Windows and macOS warn at the first start |
 | Languages | English only for 1.0. The texts are not prepared for translation yet; that comes with more languages |
-| Telemetry | None |
+| Telemetry | None. If the user agrees, the app looks for new versions on GitHub once a week, and sends nothing else |
 | Archives | ZIP/JAR, 7Z, TAR, GZ, BZ2, XZ. RAR is not in official builds (the unrar library's license is non-free) |
 | PDF | `hayro`, a PDF renderer in Rust, for text, scanned pages and page pictures; no separate library to ship. It replaced the plan for pdfium after a comparison over 299 PDFs with text: it found 95 % of the words that a reference converter finds (the reader before it 74 %) and crashed on none of 1,133 files |
 | Scripting | Lua 5.4 (mlua), without functions that load code, catch errors or reach outside, and with Wedjat's own pattern matching so that a time limit always works. Picked by benchmark in M9: Lua 5.4, LuaJIT and Luau were within 2x of each other for filter calls; Lua 5.4 builds reliably on every target |
@@ -34,6 +34,7 @@ crates/
   wedjat-script    Lua hooks
   wedjat-ffi       C ABI (+ bindings/dotnet)
   wedjat-mtp       phones and media devices (Windows)
+  wedjat-update    finding, downloading and verifying new versions
 apps/
   wedjat           GUI, with its settings, history, favourites and saved tabs
   wedjat-cli       console tool

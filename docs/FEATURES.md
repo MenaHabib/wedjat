@@ -198,8 +198,10 @@ the open items here.
 - [x] Open a file at a line in an external editor, with presets for common editors
 - [x] Scripting hooks for custom name and line matching (Lua 5.4 without access to files, programs or the network)
 - [x] Saved searches, tabs and workspaces ask before they use programs or scripts they contain
+- [x] New versions: looked for once a week if the user agrees, or by hand; on Windows installed with one click, after
+      checking the signature with Wedjat's release key
 - [x] Extensibility: external converter programs, C API, C# wrapper
-- [x] Administrator policies: allowed and blocked search paths; turning off scripts, converters and indexing
+- [x] Administrator policies: allowed and blocked search paths; turning off scripts, converters, indexing and updates
 - [x] Configurable data folders (`WEDJAT_HOME`) and a portable mode
 - [x] History settings: values kept per field, clearing on exit, reopening the last search
 - [x] Phone and media-device (MTP) search on Windows (not yet tried with a real device)

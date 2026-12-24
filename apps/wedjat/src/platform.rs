@@ -66,6 +66,14 @@ pub fn open(path: &Path) -> Result<(), String> {
     open_default(path).map_err(|e| format!("cannot open {}: {e}", path.display()))
 }
 
+/// Opens one of Wedjat's own pages in the browser.
+pub fn open_page(address: &str) -> Result<(), String> {
+    if !address.starts_with("https://github.com/MenaHabib/wedjat/") {
+        return Err("this is not one of Wedjat's pages".into());
+    }
+    open_default(Path::new(address)).map_err(|e| format!("cannot open {address}: {e}"))
+}
+
 #[cfg(windows)]
 fn show(path: &Path) -> std::io::Result<()> {
     use std::os::windows::process::CommandExt;

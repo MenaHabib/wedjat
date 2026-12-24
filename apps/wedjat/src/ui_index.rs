@@ -131,6 +131,10 @@ impl IndexService {
         s
     }
 
+    pub fn is_updating(&self) -> bool {
+        !self.jobs.is_empty()
+    }
+
     fn say(&mut self, line: String) {
         self.log.push(line);
         if self.log.len() > 50 {

@@ -24,6 +24,22 @@ French, German and Spanish. For more languages, download their files from
 On Linux and macOS install it yourself: `sudo apt install tesseract-ocr` or `brew install tesseract`. Wedjat finds it
 by itself, and prefers one that you installed.
 
+## New versions
+
+At the first start, Wedjat asks whether to look for new versions once a week. You can change that under Tools →
+Settings → Updates, and look at any time with Help → Check for updates. This asks GitHub, where Wedjat's versions are
+published. GitHub sees your internet address, as with every page you visit; Wedjat sends nothing about you, your files
+or your searches.
+
+When there is a new version, Wedjat says so above the tabs. Nothing is downloaded or installed until you click:
+
+- **Windows, installed:** *Install and restart* downloads the installer, and checks that it is signed with Wedjat's
+  release key. Then it closes Wedjat, installs the new version and opens it again with your tabs. A file that is not
+  signed, or was changed, is refused.
+- **Windows without installing, and Linux:** *Download page* opens the page with the files.
+
+If you use a trial version (such as `1.0.0-beta.3`), you hear of new trial versions as well.
+
 ## A first search
 
 1. **File name:** for example `*.pdf;*.docx`. Leave it empty for all files.

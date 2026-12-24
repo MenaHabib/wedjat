@@ -19,6 +19,7 @@ use crate::settings::{self, Settings};
 use crate::tab::{DetailTab, SearchTab, Snapshot};
 use crate::ui_index::{self, IndexService, ManagerUi, QuickAction, QuickUi};
 use crate::ui_output::{self, CopyJob, CopyUi, Counts, ExportUi, Results};
+use crate::updates::{Updates, Wish};
 use crate::{format, theme, ui_criteria, ui_detail, ui_results};
 use egui::{Key, KeyboardShortcut, Modifiers, Ui};
 use std::path::{Path, PathBuf};
@@ -153,6 +154,7 @@ pub struct WedjatApp {
     /// Text of the location-list editor while it is open.
     pub locations_editor: Option<String>,
     show_about: bool,
+    updates: Updates,
     /// A short message shown in the status bar (e.g. "Copied 3 paths").
     pub notice: Option<String>,
     pub settings: Settings,
@@ -297,6 +299,7 @@ impl WedjatApp {
             history,
             locations_editor: None,
             show_about: false,
+            updates: Updates::default(),
             notice: None,
             settings,
             show_settings: false,
@@ -323,10 +326,71 @@ impl WedjatApp {
             devices: Latest::default(),
             devices_asked: 0,
         };
+        app.take_tabs_of_update(open.is_none());
         if let Some(path) = open {
             app.open_file(&path);
         }
+        if startup.update_failed {
+            app.updates.say(
+                "⚠ The new version was not installed. Close all windows of Wedjat and its console \
+                 tools, then try again.",
+            );
+        }
         app
+    }
+
+    /// Opens the tabs of the window that was closed for an update again.
+    fn take_tabs_of_update(&mut self, wanted: bool) {
+        let file = crate::updates::tabs_file();
+        if !file.exists() {
+            return;
+        }
+        // This user's own tabs, so their programs and scripts need no new permission.
+        let opened = Opened::read(&file);
+        let _ = std::fs::remove_file(&file);
+        if let Ok(opened) = opened.map_err(|e| self.notice = Some(format!("⚠ {e}")))
+            && wanted
+        {
+            self.use_opened(&file, opened);
+            self.notice = Some(format!("This is {}", wedjat_core::banner()));
+        }
+    }
+
+    fn follow_wish(&mut self, ctx: &egui::Context, wish: Wish) {
+        let done = match wish {
+            Wish::Page(address) => crate::platform::open_page(&address),
+            Wish::Install(file) => self.install(ctx, &file),
+        };
+        if let Err(e) = done {
+            self.updates.say(format!("⚠ {e}"));
+        }
+    }
+
+    /// Hands over to the installer of a new version, which waits until Wedjat has ended.
+    fn install(&mut self, ctx: &egui::Context, installer: &Path) -> Result<(), String> {
+        if self.indexes.is_updating()
+            || self.copy_job.is_some()
+            || self.export_task.is_some()
+            || !self.tasks.is_empty()
+        {
+            return Err(
+                "Wedjat is still updating an index or writing files. Install the new version when \
+                 that is done."
+                    .into(),
+            );
+        }
+        let tabs: Vec<TabState> = self.tabs.iter().map(Self::tab_state).collect();
+        let kept = crate::updates::tabs_file();
+        saved::write(&kept, &WorkspaceFile::new(tabs, self.active))?;
+        std::process::Command::new(installer)
+            .args(["/S", "/UPDATE"])
+            .spawn()
+            .map_err(|e| {
+                let _ = std::fs::remove_file(&kept);
+                format!("the installer could not be started: {e}")
+            })?;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        Ok(())
     }
 
     /// Opens a search handed over by another launch, in a new tab.
@@ -1072,6 +1136,16 @@ impl WedjatApp {
                     .ui(ui, |ui| column_choice(ui, &mut self.settings.columns));
             });
             ui.menu_button("Help", |ui| {
+                if crate::updates::allowed()
+                    && ui
+                        .add_enabled(
+                            !self.updates.is_looking(),
+                            egui::Button::new("Check for updates"),
+                        )
+                        .clicked()
+                {
+                    self.updates.look(ui.ctx(), &mut self.settings);
+                }
                 if ui.button("About Wedjat").clicked() {
                     self.show_about = true;
                 }
@@ -1535,6 +1609,9 @@ impl eframe::App for WedjatApp {
         if self.indexes.poll() {
             running = true;
         }
+        if let Some(wish) = self.updates.poll(ctx, &mut self.settings) {
+            self.follow_wish(ctx, wish);
+        }
         let launches: Vec<crate::single::Launch> = self
             .single
             .as_ref()
@@ -1643,6 +1720,15 @@ impl eframe::App for WedjatApp {
         egui::Panel::top("menu")
             .frame(bar)
             .show(ui, |ui| self.menu_bar(ui));
+        if self.updates.has_bar(&self.settings) {
+            let wish = egui::Panel::top("updates")
+                .frame(bar)
+                .show(ui, |ui| self.updates.bar(ui, &mut self.settings))
+                .inner;
+            if let Some(wish) = wish {
+                self.follow_wish(&ctx, wish);
+            }
+        }
         egui::Panel::top("tabs")
             .frame(bar)
             .show(ui, |ui| self.tab_strip(ui));

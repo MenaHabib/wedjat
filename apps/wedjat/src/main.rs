@@ -39,6 +39,7 @@ mod ui_detail;
 mod ui_index;
 mod ui_output;
 mod ui_results;
+mod updates;
 mod viewer;
 mod widgets;
 
@@ -51,6 +52,8 @@ pub struct Startup {
     pub start: bool,
     /// A saved search, tab or workspace to open.
     pub open: Option<std::path::PathBuf>,
+    /// The installer could not renew Wedjat, and started it again.
+    pub update_failed: bool,
 }
 
 /// Reads the start-up values; relative locations are taken relative to `cwd`. Each location is
@@ -63,6 +66,7 @@ pub fn parse_startup(args: &[String], cwd: &std::path::Path) -> Startup {
             "--name" | "-n" => s.name = args.next(),
             "--text" | "-t" => s.text = args.next(),
             "--start" => s.start = true,
+            "--update-failed" => s.update_failed = true,
             "--open" => s.open = args.next().map(|p| cwd.join(p)),
             _ => {
                 // Explorer gives a drive as "C:\", whose last quote then counts as escaped.

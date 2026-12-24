@@ -56,6 +56,11 @@ jobs:
       # Also after a lint finding, so that one run shows everything.
       - run: cargo test --workspace --locked --no-fail-fast
         if: ${{ !cancelled() }}
+      # Depends on the network, so it only informs.
+      - name: Find, download and verify a real release
+        run: cargo test -p wedjat-update --locked -- --ignored
+        if: ${{ !cancelled() }}
+        continue-on-error: true
 
   deny:
     name: Dependency licenses and advisories

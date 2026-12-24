@@ -122,6 +122,12 @@ pub struct Settings {
     pub notify_finished: bool,
     /// Open further launches as tabs in the running window.
     pub single_window: bool,
+    /// Look for new versions now and then (`None`: the user was not asked yet).
+    pub check_for_updates: Option<bool>,
+    /// When that was done last, in seconds since 1970.
+    pub last_update_check: u64,
+    /// A version the user does not want to hear of again.
+    pub skipped_version: String,
 }
 
 impl Default for Settings {
@@ -145,6 +151,9 @@ impl Default for Settings {
             sound_file: String::new(),
             notify_finished: true,
             single_window: false,
+            check_for_updates: None,
+            last_update_check: 0,
+            skipped_version: String::new(),
         }
     }
 }
@@ -311,6 +320,22 @@ pub fn window(ctx: &egui::Context, open: &mut bool, s: &mut Settings) -> bool {
                     ui.end_row();
                     ui.label("Window");
                     ui.checkbox(&mut s.single_window, "Open further launches as tabs in this window");
+                    ui.end_row();
+                    ui.label("Updates");
+                    if crate::updates::allowed() {
+                        let mut on = s.check_for_updates == Some(true);
+                        if ui
+                            .checkbox(&mut on, "Look for new versions once a week")
+                            .on_hover_text(
+                                "Asks GitHub for the list of versions. Nothing about you, your files or your searches is sent.",
+                            )
+                            .changed()
+                        {
+                            s.check_for_updates = Some(on);
+                        }
+                    } else {
+                        ui.weak("Turned off by your administrator");
+                    }
                     ui.end_row();
                     #[cfg(windows)]
                     {

@@ -25,6 +25,7 @@ An administrator can limit what Wedjat searches and which features it offers. Po
 | `DisableScripts` | Script filters are turned off |
 | `DisableExternalConverters` | Converter programs are turned off |
 | `DisableIndexing` | Indexes cannot be created or updated |
+| `DisableUpdates` | Wedjat neither looks for new versions nor offers to |
 
 Paths may use `~` and environment variables (`%USERPROFILE%`, `${HOME}`). Users can change their environment
 variables, so write rules that matter as fixed paths.

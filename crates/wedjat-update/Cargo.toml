@@ -1,0 +1,34 @@
+[package]
+name = "wedjat-update"
+description = "Finds, downloads and verifies new versions of Wedjat."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[dependencies]
+ed25519-dalek.workspace = true
+semver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+# Windows and macOS bring their own encryption and trusted certificates.
+[target.'cfg(windows)'.dependencies]
+ureq = { workspace = true, features = ["native-tls-no-default", "win-system-proxy"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+ureq = { workspace = true, features = ["native-tls-no-default"] }
+
+[target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
+ureq = { workspace = true, features = ["rustls-no-provider", "platform-verifier"] }
+rustls.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

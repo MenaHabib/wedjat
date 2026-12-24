@@ -1,5 +1,23 @@
 # Changes
 
+## 1.0.0-beta.3
+
+Please report what goes wrong in the [issues](https://github.com/MenaHabib/wedjat/issues).
+
+- **New versions:** Wedjat can look for new versions once a week, and asks at the first start whether it should. On
+  Windows, one click installs them, after checking that they are signed with Wedjat's release key. Your tabs come back
+  afterwards. Help → Check for updates looks at any time. This version still has to be installed by hand.
+- Administrators can turn this off with the policy `DisableUpdates`.
+
+What to know about this version:
+
+- It was tested automatically on Windows and Linux, but only little by hand on real Windows computers.
+- On Linux, and on Windows without installing, Wedjat opens the download page instead.
+- Network drives, phones and Windows on ARM have not been tried.
+- There is no version for macOS yet.
+
+The [user guide](https://github.com/MenaHabib/wedjat/blob/main/docs/GUIDE.md) explains how to use Wedjat.
+
 ## 1.0.0-beta.2
 
 This version searches binary files thoroughly: programs, databases, and raw disk and memory images. Please report what

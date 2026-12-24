@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/wedjat-pdf",
+    "crates/wedjat-update",
     "crates/wedjat-expr",
     "crates/wedjat-match",
     "crates/wedjat-walk",
@@ -47,6 +48,7 @@ wedjat-report = { path = "crates/wedjat-report", version = "1.0.0-beta.2" }
 wedjat-index = { path = "crates/wedjat-index", version = "1.0.0-beta.2" }
 wedjat-ocr = { path = "crates/wedjat-ocr", version = "1.0.0-beta.2" }
 wedjat-pdf = { path = "crates/wedjat-pdf", version = "1.0.0-beta.2" }
+wedjat-update = { path = "crates/wedjat-update", version = "1.0.0-beta.2" }
 wedjat-script = { path = "crates/wedjat-script", version = "1.0.0-beta.2" }
 wedjat-cli = { path = "apps/wedjat-cli", version = "1.0.0-beta.2" }
 wedjat-mtp = { path = "crates/wedjat-mtp", version = "1.0.0-beta.2" }
@@ -60,6 +62,10 @@ encoding_rs = "0.8.44"
 md-5 = "0.11"
 sha1 = "0.11"
 sha2 = "0.11"
+ed25519-dalek = { version = "3.0", default-features = false }
+semver = "1.0.28"
+ureq = { version = "3.6", default-features = false }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 dirs = "7"
 serde = { version = "1.0.230", features = ["derive", "rc"] }
 serde_json = "1.0.157"

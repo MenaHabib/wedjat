@@ -2,10 +2,24 @@
 ; Copyright (C) 2026 Mena Nabil Habib
 ;
 ; The Windows installer; see build.sh. It installs for the current user, without administrator
-; rights. "/S" installs without questions.
+; rights. "/S" installs without questions. "/UPDATE" is for Wedjat itself: it waits until Wedjat is
+; closed, renews what is installed without questions, and starts Wedjat again.
 
 Unicode true
 !include "MUI2.nsh"
+!include "FileFunc.nsh"
+!include "LogicLib.nsh"
+!include "Sections.nsh"
+
+Var Update
+; How often to look, twice a second, whether a program has ended.
+Var Tries
+
+; Goes on when a program of Wedjat can be replaced, or stops before anything is changed.
+!macro WaitFor PROGRAM
+  Push "$INSTDIR\${PROGRAM}"
+  Call WaitUntilClosed
+!macroend
 
 Name "Wedjat"
 OutFile "${OUTPUT}"
@@ -38,13 +52,15 @@ VIAddVersionKey "LegalCopyright" "Copyright (C) 2026 Mena Nabil Habib"
 
 Section "Wedjat" Main
   SectionIn RO
-  SetOutPath "$INSTDIR"
   ; A running program cannot be replaced.
+  !insertmacro WaitFor "wedjat.exe"
+  !insertmacro WaitFor "wedjat-cli.exe"
+  !insertmacro WaitFor "wedjat-idx.exe"
+  !insertmacro WaitFor "wedjat-reader.exe"
+  !insertmacro WaitFor "wedjat.dll"
+  SetOutPath "$INSTDIR"
   ClearErrors
   File "${PROGRAMS}/wedjat.exe"
-  IfErrors 0 +3
-    MessageBox MB_ICONSTOP "Please close Wedjat, then start the installation again." /SD IDOK
-    Abort
   File "${PROGRAMS}/wedjat-cli.exe"
   File "${PROGRAMS}/wedjat-idx.exe"
   File "${PROGRAMS}/wedjat-reader.exe"
@@ -54,11 +70,20 @@ Section "Wedjat" Main
   File "/oname=LICENSE.txt" "../../LICENSE"
   File "../../README.md"
   File "../../docs/GUIDE.md"
+  ${If} ${Errors}
+    MessageBox MB_ICONSTOP "Some files could not be written. Please start the installation again." /SD IDOK
+    Call StartAfterFailure
+    Abort
+  ${EndIf}
   WriteUninstaller "$INSTDIR\uninstall.exe"
   WriteRegStr HKCU "Software\Wedjat" "Folder" "$INSTDIR"
   ; So that "wedjat" can be started from the Run dialog.
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\App Paths\wedjat.exe" "" "$INSTDIR\wedjat.exe"
-  CreateShortcut "$SMPROGRAMS\Wedjat.lnk" "$INSTDIR\wedjat.exe"
+  ; An update keeps the entry, which can hold the user's keys for it.
+  ${IfNot} ${FileExists} "$SMPROGRAMS\Wedjat.lnk"
+  ${OrIf} $Update == 0
+    CreateShortcut "$SMPROGRAMS\Wedjat.lnk" "$INSTDIR\wedjat.exe"
+  ${EndIf}
   WriteRegStr HKCU "${UNINSTALL}" "DisplayName" "Wedjat"
   WriteRegStr HKCU "${UNINSTALL}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${UNINSTALL}" "Publisher" "Mena Nabil Habib"
@@ -87,6 +112,62 @@ SectionEnd
 Section /o "Shortcut on the desktop" Desktop
   CreateShortcut "$DESKTOP\Wedjat.lnk" "$INSTDIR\wedjat.exe"
 SectionEnd
+
+Function .onInit
+  StrCpy $Update 0
+  StrCpy $Tries 1
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "/UPDATE" $1
+  ${IfNot} ${Errors}
+    StrCpy $Update 1
+    StrCpy $Tries 60
+    SetSilent silent
+    ; Parts that were left out stay out.
+    ${IfNot} ${FileExists} "$INSTDIR\tesseract\tesseract.exe"
+      !insertmacro UnselectSection ${Recognition}
+    ${EndIf}
+    ReadRegStr $0 HKCU "Software\Classes\Directory\shell\Wedjat" ""
+    ${If} $0 == ""
+      !insertmacro UnselectSection ${Shell}
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
+Function .onInstSuccess
+  ${If} $Update == 1
+    Exec '"$INSTDIR\wedjat.exe"'
+  ${EndIf}
+FunctionEnd
+
+; After an update that was not made, the version that is there goes on.
+Function StartAfterFailure
+  ${If} $Update == 1
+    Exec '"$INSTDIR\wedjat.exe" --update-failed'
+  ${EndIf}
+FunctionEnd
+
+; Takes the path of a program from the stack.
+Function WaitUntilClosed
+  Pop $0
+  StrCpy $1 0
+  ${DoWhile} ${FileExists} "$0"
+    ; Windows opens the file of a running program for reading only.
+    ClearErrors
+    FileOpen $2 "$0" a
+    ${IfNot} ${Errors}
+      FileClose $2
+      ${ExitDo}
+    ${EndIf}
+    IntOp $1 $1 + 1
+    ${If} $1 >= $Tries
+      MessageBox MB_ICONSTOP "Please close Wedjat and its console tools, then start the installation again." /SD IDOK
+      Call StartAfterFailure
+      Abort
+    ${EndIf}
+    Sleep 500
+  ${Loop}
+FunctionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
   !insertmacro MUI_DESCRIPTION_TEXT ${Main} "The app and the console tools."

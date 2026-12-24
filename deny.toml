@@ -6,6 +6,16 @@
 
 [graph]
 all-features = true
+# The systems Wedjat is built for. Libraries only used on others are not part of it.
+targets = [
+    "x86_64-pc-windows-msvc",
+    "aarch64-pc-windows-msvc",
+    "x86_64-pc-windows-gnu",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+]
 
 [advisories]
 version = 2
@@ -115,6 +125,10 @@ crate = "libbz2-rs-sys"
 [[licenses.exceptions]]
 allow = ["OFL-1.1", "Ubuntu-font-1.0"]
 crate = "epaint_default_fonts"
+
+[[licenses.exceptions]]
+allow = ["AGPL-3.0-only"]
+crate = "wedjat-update"
 
 [bans]
 multiple-versions = "warn"

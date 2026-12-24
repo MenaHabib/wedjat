@@ -2,7 +2,7 @@
 
 **Find files by name and by what is inside them.** Wedjat searches the text of Word, Excel, PowerPoint and PDF files,
 Outlook mail, ZIP archives, source code and even scanned pages, and shows every match in its place. It runs on your own
-computer, sends nothing anywhere, and is free and open source.
+computer, sends nothing about you, your files or your searches anywhere, and is free and open source.
 
 ![Wedjat with search results on the left and the matching lines of a PDF file on the right](assets/readme/search.png)
 

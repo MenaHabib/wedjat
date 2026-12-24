@@ -18,6 +18,7 @@ path = "src/main.rs"
 wedjat-core.workspace = true
 wedjat-report.workspace = true
 wedjat-index.workspace = true
+wedjat-update.workspace = true
 wedjat-ocr.workspace = true
 wedjat-script.workspace = true
 wedjat-mtp.workspace = true

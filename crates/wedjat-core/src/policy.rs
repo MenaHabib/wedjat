@@ -12,7 +12,7 @@
 //! * Windows: the registry keys `HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Wedjat`, then
 //!   `HKEY_CURRENT_USER\SOFTWARE\Policies\Wedjat` (values `AllowedSearchPaths` and
 //!   `DisabledSearchPaths` as multi-string or `;`-separated text; `DisableScripts`,
-//!   `DisableExternalConverters` and `DisableIndexing` as DWORD 1).
+//!   `DisableExternalConverters`, `DisableIndexing` and `DisableUpdates` as DWORD 1).
 //! * macOS: the managed preferences `com.wedjat.policy` (`/Library/Managed Preferences`), or
 //!   `/Library/Application Support/Wedjat/policy.json`.
 //! * Linux and other systems: `/etc/wedjat/policy.json`.
@@ -38,6 +38,8 @@ pub struct Policy {
     pub disable_scripts: bool,
     pub disable_external_converters: bool,
     pub disable_indexing: bool,
+    /// Wedjat neither looks for new versions nor offers to.
+    pub disable_updates: bool,
     /// Where the policy came from, for display.
     #[serde(skip)]
     pub source: Option<String>,
@@ -120,6 +122,7 @@ fn system_policy() -> Option<Policy> {
             machine.disable_scripts |= user.disable_scripts;
             machine.disable_external_converters |= user.disable_external_converters;
             machine.disable_indexing |= user.disable_indexing;
+            machine.disable_updates |= user.disable_updates;
             machine.error = machine.error.take().or_else(|| user.error.clone());
             if let (Some(a), Some(b)) = (&machine.source, &user.source) {
                 machine.source = Some(format!("{a}; {b}"));
@@ -168,6 +171,7 @@ fn registry_policy(root: winreg::HKEY, name: &str) -> Option<Policy> {
             disable_scripts: flag("DisableScripts")?,
             disable_external_converters: flag("DisableExternalConverters")?,
             disable_indexing: flag("DisableIndexing")?,
+            disable_updates: flag("DisableUpdates")?,
             source: Some(source.clone()),
             ..Policy::default()
         })
@@ -217,6 +221,7 @@ fn plist_policy(file: &str) -> Result<Policy, String> {
         disable_scripts: flag("DisableScripts")?,
         disable_external_converters: flag("DisableExternalConverters")?,
         disable_indexing: flag("DisableIndexing")?,
+        disable_updates: flag("DisableUpdates")?,
         source: Some(file.to_string()),
         ..Policy::default()
     })
