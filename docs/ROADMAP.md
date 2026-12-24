@@ -48,7 +48,7 @@ A tick means that the milestone's main work is built. What is still open is name
 trial version also ran on a real Windows PC. The automatic tests pass on Windows, macOS and Linux.
 
 - [x] **M0 Foundation:** licensing (AGPL, trademarks), contribution and security policies, CI on
-  Windows/macOS/Linux (for every change), dependency license gate, signed release
+  Windows/macOS/Linux (for every change; macOS by hand), dependency license gate, signed release
   workflow, workspace skeleton.
 - [x] **M1 Engine + CLI:** traversal; every file-name and content expression type and operator; location syntax; date,
   size and attribute filters; encodings; scheduling methods; threading; statistics; the command-line tool.

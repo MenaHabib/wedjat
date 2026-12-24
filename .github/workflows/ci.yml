@@ -1,7 +1,8 @@
 name: CI
 
 # Runs for every change of main and every pull request, or by hand (Actions tab > CI > Run
-# workflow). It gets no secrets, and may only read the repository.
+# workflow). It gets no secrets, and may only read the repository. macOS is tested only when
+# started by hand, because its machines are often not available.
 on:
   push:
     branches: [main]
@@ -40,7 +41,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["ubuntu-latest", "windows-latest", "macos-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
