@@ -81,7 +81,7 @@ the open items here.
 - [x] Line endings: CR LF, LF, and optionally a lone CR
 - [x] Symbolic links followed or not
 - [ ] Paths longer than 260 characters on Windows (built, not tried)
-- [x] Binary files searched for text, including UTF-16 text between other data, or skipped
+- [x] Binary files searched for text, including UTF-8 and UTF-16 text between other data, or skipped
 - [x] Matches in binary files with their places in the file; in the viewer, all readable text or a listing of the bytes
 - [x] Text encodings: byte-order marks (UTF-8, UTF-16 LE/BE), XML declarations, UTF-8 detection, per-extension default
 

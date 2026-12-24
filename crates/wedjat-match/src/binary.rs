@@ -9,8 +9,8 @@
 //! Searching binary files: UTF-16 text between other data, exact bytes, and readable views.
 //!
 //! Text in UTF-16, as Windows programs hold it, has zero bytes between the letters. So the text
-//! of a binary file ([`BinaryText`]) is its bytes as characters, and such text as lines of its
-//! own. Binary files have no lines to count: matches are reported with their place in the file.
+//! of a binary file ([`BinaryText`]) is its bytes as characters (with UTF-8 text read as such),
+//! and UTF-16 text as lines of its own. Binary files have no lines to count: matches are reported with their place in the file.
 
 use crate::text::{LineHit, TextMatch, floor_boundary};
 use std::borrow::Cow;
@@ -37,14 +37,109 @@ fn in_text(unit: u16, wide: bool) -> bool {
 
 /// For each pair of bytes (the first is the low byte of the index) whether it can be part of a
 /// text with the low byte first (bit 0), and with the high byte first (bit 1).
-fn pairs(wide: bool) -> &'static [u8] {
-    static PAIRS: [std::sync::OnceLock<Vec<u8>>; 2] =
-        [std::sync::OnceLock::new(), std::sync::OnceLock::new()];
-    PAIRS[usize::from(wide)].get_or_init(|| {
+fn pairs() -> &'static [u8] {
+    static PAIRS: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    PAIRS.get_or_init(|| {
         (0..=u16::MAX)
-            .map(|u| u8::from(in_text(u, wide)) | u8::from(in_text(u.swap_bytes(), wide)) << 1)
+            .map(|u| u8::from(in_text(u, false)) | u8::from(in_text(u.swap_bytes(), false)) << 1)
             .collect()
     })
+}
+
+/// The letters of an expression that turn up in most data by chance when it is read as UTF-16,
+/// such as Chinese ones. Text in such scripts is only looked for around these letters.
+#[derive(Clone, Default)]
+pub struct RareLetters {
+    /// One bit for each letter, if there are any.
+    bits: Option<Box<[u64; 1024]>>,
+}
+
+impl std::fmt::Debug for RareLetters {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "RareLetters({})", self.any())
+    }
+}
+
+impl RareLetters {
+    /// Those in `expression`, in both cases, with the letters of ranges such as `[一-龥]`.
+    pub fn of(expression: &str) -> Self {
+        let mut found = RareLetters::default();
+        found.add(expression);
+        found
+    }
+
+    /// Adds those in another expression.
+    pub fn add(&mut self, expression: &str) {
+        let one = |c: char| {
+            u16::try_from(u32::from(c))
+                .ok()
+                .filter(|u| in_text(*u, true) && !in_text(*u, false))
+        };
+        let chars: Vec<char> = expression.chars().collect();
+        for (i, c) in chars.iter().enumerate() {
+            let Some(unit) = one(*c) else { continue };
+            self.set(unit);
+            for other in c.to_lowercase().chain(c.to_uppercase()) {
+                one(other).into_iter().for_each(|u| self.set(u));
+            }
+            if chars.get(i + 1) == Some(&'-')
+                && let Some(last) = chars.get(i + 2).and_then(|c| one(*c))
+            {
+                (unit..=last).for_each(|u| self.set(u));
+            }
+        }
+    }
+
+    fn set(&mut self, unit: u16) {
+        let bits = self.bits.get_or_insert_with(|| Box::new([0; 1024]));
+        bits[usize::from(unit >> 6)] |= 1 << (unit & 63);
+    }
+
+    pub fn any(&self) -> bool {
+        self.bits.is_some()
+    }
+
+    /// All pieces of text, in any script, that hold one of the letters.
+    fn spans(&self, bytes: &[u8], add: &mut dyn FnMut(Span)) {
+        let Some(bits) = &self.bits else { return };
+        let is_one = |unit: u16| bits[usize::from(unit >> 6)] & (1 << (unit & 63)) != 0;
+        let mut high = [false; 256];
+        for (block, four) in high.iter_mut().zip(bits.as_chunks::<4>().0) {
+            *block = four.iter().any(|b| *b != 0);
+        }
+        let mut done = [[0usize; 2]; 2];
+        for (i, pair) in bytes.windows(2).enumerate() {
+            for big in [false, true] {
+                let (first, second) = (pair[usize::from(!big)], pair[usize::from(big)]);
+                if !high[usize::from(first)] || !is_one(u16::from_be_bytes([first, second])) {
+                    continue;
+                }
+                let until = &mut done[i & 1][usize::from(big)];
+                if i < *until {
+                    continue;
+                }
+                let is_text = |at: usize| {
+                    bytes.get(at..at + 2).is_some_and(|p| {
+                        let unit = if big {
+                            u16::from_be_bytes([p[0], p[1]])
+                        } else {
+                            u16::from_le_bytes([p[0], p[1]])
+                        };
+                        in_text(unit, true)
+                    })
+                };
+                let (mut start, mut end) = (i, i + 2);
+                while start >= 2 && is_text(start - 2) {
+                    start -= 2;
+                }
+                while is_text(end) {
+                    end += 2;
+                }
+                *until = end;
+                add((start, end, big));
+            }
+        }
+    }
 }
 
 type Span = (usize, usize, bool);
@@ -62,7 +157,7 @@ fn units(bytes: &[u8], (start, end, big): Span) -> impl Iterator<Item = u16> + '
 
 /// The number of letters and digits beside others of the same alphabet; 0 when the piece is
 /// likely to be other data that looks like text by chance.
-fn letters(bytes: &[u8], span: Span, wide: bool) -> usize {
+fn letters(bytes: &[u8], span: Span) -> usize {
     let (mut size, mut all, mut beside, mut strange) = (0, 0, 0, 0);
     // The block of the character before, and whether it is a letter that waits for company.
     let (mut block, mut waits) = (u16::MAX, false);
@@ -82,18 +177,20 @@ fn letters(bytes: &[u8], span: Span, wide: bool) -> usize {
     }
     match size {
         // Two or three characters have to be letters of one alphabet, without accents.
-        0..4 if strange > 0 || all < size || !wide && beside < size => 0,
+        0..4 if strange > 0 || beside < size => 0,
         _ if all * 3 < size => 0,
-        _ => beside.max(usize::from(wide)),
+        _ => beside,
     }
 }
 
 /// All pieces that read as text in one of four ways: the low or the high byte first, from even
-/// or odd places. `add` gets each longest piece.
-fn every_span(bytes: &[u8], wide: bool, add: &mut dyn FnMut(Span)) {
+/// or odd places. `add` gets each longest piece. This is the thorough way that [`likely_spans`]
+/// is compared with.
+#[cfg(test)]
+fn every_span(bytes: &[u8], add: &mut dyn FnMut(Span)) {
     let mut starts = [[0usize; 2]; 2];
     let mut open = [0u8; 2];
-    let pairs = pairs(wide);
+    let pairs = pairs();
     for (i, pair) in bytes.windows(2).enumerate() {
         let now = pairs[usize::from(u16::from_le_bytes([pair[0], pair[1]]))];
         let changed = now ^ open[i & 1];
@@ -134,6 +231,11 @@ fn alike(block: &[u8; 66]) -> u64 {
         let other = high.wrapping_sub(3) < 5;
         *flag = u8::from((high == next) & (latin | other));
     }
+    to_bits(&flags)
+}
+
+/// One bit for each flag that is 1.
+fn to_bits(flags: &[u8; 64]) -> u64 {
     let mut bits = 0;
     for (n, eight) in flags.as_chunks::<8>().0.iter().enumerate() {
         let packed = u64::from_le_bytes(*eight).wrapping_mul(0x0102_0408_1020_4080) >> 56;
@@ -142,10 +244,34 @@ fn alike(block: &[u8; 66]) -> u64 {
     bits
 }
 
-/// Like [`every_span`], but only for pieces with two letters of the same alphabet beside each
-/// other, and not for the scripts of `wide` text. Most data is passed over quickly.
+/// Calls `look` with all places where `find` sets a bit; it gets the 64 places of a block and
+/// the two bytes behind them. After the end there are bytes that are no text.
+fn for_each_place(bytes: &[u8], find: fn(&[u8; 66]) -> u64, look: &mut dyn FnMut(usize)) {
+    let mut at = 0;
+    let mut block = [0xFFu8; 66];
+    while at < bytes.len() {
+        let rest = &bytes[at..];
+        let mut bits = match rest.first_chunk::<66>() {
+            Some(b) => find(b),
+            None => {
+                block[..rest.len()].copy_from_slice(rest);
+                block[rest.len()..].fill(0xFF);
+                find(&block)
+            }
+        };
+        while bits != 0 {
+            look(at + bits.trailing_zeros() as usize);
+            bits &= bits - 1;
+        }
+        at += 64;
+    }
+}
+
+/// Finds the longest pieces that read as text (see [`in_text`]) with two letters of the same
+/// alphabet beside each other, in one of four ways: the low or the high byte first, from even or
+/// odd places. Most data is passed over quickly.
 fn likely_spans(bytes: &[u8], add: &mut dyn FnMut(Span)) {
-    let pairs = pairs(false);
+    let pairs = pairs();
     // Up to where the bytes were read, for each of the four ways.
     let mut done = [[0usize; 2]; 2];
     let mut look = |high: usize| {
@@ -178,61 +304,45 @@ fn likely_spans(bytes: &[u8], add: &mut dyn FnMut(Span)) {
             add((start, end, big));
         }
     };
-    let mut at = 0;
-    let mut block = [0u8; 66];
-    while at < bytes.len() {
-        let rest = &bytes[at..];
-        let mut bits = match rest.first_chunk::<66>() {
-            Some(b) => alike(b),
-            None => {
-                // Filled up with bytes that are no text.
-                block.fill(0xFF);
-                block[..rest.len()].copy_from_slice(rest);
-                alike(&block)
-            }
-        };
-        while bits != 0 {
-            look(at + bits.trailing_zeros() as usize);
-            bits &= bits - 1;
-        }
-        at += 64;
-    }
+    for_each_place(bytes, alike, &mut look);
 }
 
-/// Finds UTF-16 text of at least two letters, in either byte order and at any place.
-/// `wide` also looks for scripts such as Chinese, Japanese and Korean.
-pub fn utf16_runs(bytes: &[u8], wide: bool) -> Vec<Run> {
-    if bytes.len() < 4 {
-        return Vec::new();
-    }
+/// Finds UTF-16 text of at least two letters, in either byte order and at any place. Text in
+/// scripts such as Chinese is only found when it holds one of the letters in `rare`.
+pub fn utf16_runs(bytes: &[u8], rare: &RareLetters) -> Vec<Run> {
     let mut spans: Vec<(Span, usize)> = Vec::new();
-    let mut add = |span: Span| {
-        if span.1 - span.0 >= 4 {
-            let count = letters(bytes, span, wide);
-            if count > 0 {
-                spans.push((span, count));
-            }
+    likely_spans(bytes, &mut |span| {
+        let count = letters(bytes, span);
+        if count > 0 {
+            spans.push((span, count));
         }
-    };
-    if wide {
-        every_span(bytes, true, &mut add);
-    } else {
-        likely_spans(bytes, &mut add);
-    }
-    spans.sort_unstable();
-
+    });
     let read = |span: Span| -> String {
         char::decode_utf16(units(bytes, span))
             .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
             .collect()
     };
+    let mut others: Vec<Span> = Vec::new();
+    rare.spans(bytes, &mut |span| others.push(span));
+    if !others.is_empty() {
+        // They hold the pieces of usual letters that were found in them, in either byte order.
+        others.sort_unstable();
+        spans.retain(|(span, _)| {
+            let next = others.partition_point(|o| o.0 <= span.0 + 1);
+            !others[next.saturating_sub(4)..next]
+                .iter()
+                .any(|o| span.1 <= o.1 + 1 && read(*o).contains(&read(*span)))
+        });
+    }
+    spans.sort_unstable();
+
     // The same text can be read in both byte orders, one byte apart. The wrong reading lacks a
     // letter at one end, or has a wrong one there: it has fewer letters beside others of the
     // same alphabet. When that doesn't decide, both are kept, so that nothing is missed.
     let mut kept: Vec<(Span, usize)> = Vec::new();
     for (span, count) in spans {
         match kept.last_mut() {
-            Some((last, was)) if !wide && span.0 + 2 < last.1 => {
+            Some((last, was)) if span.0 + 2 < last.1 => {
                 let (old, new) = (read(*last), read(span));
                 if last.2 && !span.2 && old.ends_with(&new) {
                     // The same text to its end, so the usual byte order is right. What is only
@@ -258,13 +368,111 @@ pub fn utf16_runs(bytes: &[u8], wide: bool) -> Vec<Run> {
             _ => kept.push((span, count)),
         }
     }
-    kept.into_iter()
-        .map(|(span, _)| Run {
+    others.extend(kept.into_iter().map(|(span, _)| span));
+    others.sort_unstable();
+    others
+        .into_iter()
+        .map(|span| Run {
             start: span.0,
             end: span.1,
             text: read(span),
         })
         .collect()
+}
+
+/// The character in UTF-8 of more than one byte at `at`, and its size.
+fn long_char(bytes: &[u8], at: usize) -> Option<(char, usize)> {
+    let size = match bytes[at] {
+        0xC2..=0xDF => 2,
+        0xE0..=0xEF => 3,
+        0xF0..=0xF4 => 4,
+        _ => return None,
+    };
+    let text = std::str::from_utf8(bytes.get(at..at + size)?).ok()?;
+    let c = text.chars().next()?;
+    (!c.is_control() && c != char::REPLACEMENT_CHARACTER).then_some((c, size))
+}
+
+/// Finds text in UTF-8 with other than ASCII letters: where each piece starts and ends. As such
+/// characters also turn up by chance, a piece needs two such letters, or one and three of ASCII.
+fn utf8_runs(bytes: &[u8]) -> Vec<(usize, usize)> {
+    let plain = |b: u8| matches!(b, b'\t' | 0x20..=0x7E);
+    let mut out = Vec::new();
+    // Up to where the bytes were looked at.
+    let mut done = 0;
+    for_each_place(bytes, long_starts, &mut |i| {
+        if i < done || long_char(bytes, i).is_none() {
+            return;
+        }
+        let before = bytes[done..i].iter().rev().take_while(|b| plain(**b));
+        let start = i - before.count();
+        let mut long = 0;
+        let mut end = i;
+        while end < bytes.len() {
+            if plain(bytes[end]) {
+                end += 1;
+            } else if let Some((c, size)) = long_char(bytes, end) {
+                long += usize::from(c.is_alphabetic());
+                end += size;
+            } else {
+                break;
+            }
+        }
+        let ascii = |b: &&u8| b.is_ascii_alphabetic();
+        if long >= 2 || long == 1 && bytes[start..end].iter().filter(ascii).count() >= 3 {
+            out.push((start, end));
+        }
+        done = end;
+    });
+    out
+}
+
+/// Bit `k` is set when a character of more than one byte in UTF-8 can start at byte `k`.
+fn long_starts(block: &[u8; 66]) -> u64 {
+    let mut flags = [0u8; 64];
+    for (k, flag) in flags.iter_mut().enumerate() {
+        let first = block[k].wrapping_sub(0xC2) <= 0xF4 - 0xC2;
+        *flag = u8::from(first & (block[k + 1] & 0xC0 == 0x80));
+    }
+    to_bits(&flags)
+}
+
+/// Adds bytes as the characters they stand for in Windows-1252.
+fn push_single(out: &mut Vec<u8>, bytes: &[u8]) {
+    // Each character in UTF-8, and its size.
+    static LETTERS: std::sync::OnceLock<Vec<([u8; 4], u8)>> = std::sync::OnceLock::new();
+    let letters = LETTERS.get_or_init(|| {
+        (0..=0xFF)
+            .map(|b| {
+                let byte = [b];
+                let (text, _) = encoding_rs::WINDOWS_1252.decode_without_bom_handling(&byte);
+                let mut letter = [0; 4];
+                letter[..text.len()].copy_from_slice(text.as_bytes());
+                (letter, text.len() as u8)
+            })
+            .collect()
+    });
+    let (blocks, rest) = bytes.as_chunks::<16>();
+    for block in blocks {
+        if block.is_ascii() {
+            out.extend_from_slice(block);
+        } else {
+            push_letters(out, block, letters);
+        }
+    }
+    push_letters(out, rest, letters);
+}
+
+/// Adds at most 16 characters. Always writing four bytes is quicker than asking for the size.
+fn push_letters(out: &mut Vec<u8>, block: &[u8], letters: &[([u8; 4], u8)]) {
+    let mut buffer = [0u8; 16 * 3 + 4];
+    let mut size = 0;
+    for b in block {
+        let (letter, len) = &letters[usize::from(*b)];
+        buffer[size..size + 4].copy_from_slice(letter);
+        size += usize::from(*len);
+    }
+    out.extend_from_slice(&buffer[..size]);
 }
 
 /// How the characters of a part of a text stand for bytes.
@@ -287,24 +495,37 @@ pub struct BinaryText<'a> {
 }
 
 impl<'a> BinaryText<'a> {
-    /// `force_utf8` reads bytes that are neither ASCII nor UTF-8 as damaged UTF-8 instead of
-    /// Windows-1252. For `wide`, see [`utf16_runs`].
-    pub fn new(bytes: &'a [u8], force_utf8: bool, wide: bool) -> Self {
-        let (text, unit): (Cow<str>, Unit) = if let Ok(s) = std::str::from_utf8(bytes) {
-            (s.into(), Unit::Utf8)
+    /// Text in UTF-8 is read as such, and all other bytes as Windows-1252, or as damaged UTF-8
+    /// with `force_utf8`. For `rare`, see [`utf16_runs`].
+    pub fn new(bytes: &'a [u8], force_utf8: bool, rare: &RareLetters) -> Self {
+        // The bytes as characters, and its parts.
+        let mut parts = vec![(0, 0, Unit::Utf8)];
+        let text: Cow<str> = if let Ok(s) = std::str::from_utf8(bytes) {
+            s.into()
         } else if force_utf8 {
             let mut s = String::with_capacity(bytes.len());
             for chunk in bytes.utf8_chunks() {
                 s.push_str(chunk.valid());
                 s.extend(chunk.invalid().iter().map(|_| char::REPLACEMENT_CHARACTER));
             }
-            (s.into(), Unit::Utf8)
+            s.into()
         } else {
-            let (s, _) = encoding_rs::WINDOWS_1252.decode_without_bom_handling(bytes);
-            (s, Unit::One)
+            parts[0].2 = Unit::One;
+            let mut s = Vec::with_capacity(bytes.len() + bytes.len() / 2);
+            let mut at = 0;
+            for (start, end) in utf8_runs(bytes) {
+                push_single(&mut s, &bytes[at..start]);
+                parts.push((s.len(), start, Unit::Utf8));
+                s.extend_from_slice(&bytes[start..end]);
+                parts.push((s.len(), end, Unit::One));
+                at = end;
+            }
+            push_single(&mut s, &bytes[at..]);
+            String::from_utf8(s)
+                .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+                .into()
         };
-        let mut parts = vec![(0, 0, unit)];
-        let runs = utf16_runs(bytes, wide);
+        let runs = utf16_runs(bytes, rare);
         if runs.is_empty() {
             return BinaryText { text, parts };
         }
@@ -313,26 +534,36 @@ impl<'a> BinaryText<'a> {
         // Line feeds are the same in the bytes and in the text, so both are walked together.
         let mut ends = bytes.iter().enumerate().filter(|(_, b)| **b == b'\n');
         let mut runs = runs.into_iter().peekable();
+        let mut old = parts.iter().copied().peekable();
+        let mut unit = parts[0].2;
+        let mut woven = Vec::with_capacity(parts.len());
         let mut broken = false;
-        let mut at = 0;
+        // Where the line starts in the text, and in the bytes.
+        let (mut from, mut at) = (0, 0);
         for line in text.split_inclusive('\n') {
             if broken {
-                parts.push((out.len(), at, unit));
+                woven.push((out.len(), at, unit));
                 broken = false;
             }
+            while let Some((place, byte, kind)) = old.next_if(|p| p.0 < from + line.len()) {
+                woven.push((out.len() + place - from, byte, kind));
+                unit = kind;
+            }
             out.push_str(line);
+            from += line.len();
             let end = ends.next().map_or(bytes.len(), |(i, _)| i);
             while let Some(run) = runs.next_if(|r| r.start <= end) {
                 if !out.ends_with('\n') {
                     out.push('\n');
                 }
-                parts.push((out.len(), run.start, Unit::Two));
+                woven.push((out.len(), run.start, Unit::Two));
                 out.push_str(&run.text);
                 out.push('\n');
                 broken = true;
             }
             at = end + 1;
         }
+        let parts = woven;
         BinaryText {
             text: Cow::Owned(out),
             parts,
@@ -363,24 +594,32 @@ impl<'a> BinaryText<'a> {
     }
 }
 
-/// Whether a search for `expression` has to look for the scripts of `wide` text.
-pub fn needs_wide(expression: &str) -> bool {
-    expression
-        .encode_utf16()
-        .any(|u| !in_text(u, false) && in_text(u, true))
-}
-
 fn is_data(c: char) -> bool {
     c.is_control() && c != '\t' || c == '\u{FFFD}'
 }
 
-/// Characters that end the readable text around a match in binary data.
+/// Characters that end the readable text around a match in binary data: all that single bytes
+/// stand for, but no letters.
 fn ends_text(c: char) -> bool {
-    is_data(c) || (c as u32 >= 0x80 && !c.is_alphabetic() && !in_text_sign(c))
-}
-
-fn in_text_sign(c: char) -> bool {
-    matches!(c, '\u{2013}'..='\u{201D}')
+    is_data(c)
+        || matches!(
+            c,
+            '\u{A0}'
+                ..='\u{FF}'
+                    | '€'
+                    | '‚'
+                    | '„'
+                    | '…'
+                    | '†'
+                    | '‡'
+                    | 'ˆ'
+                    | '‰'
+                    | '‹'
+                    | '•'
+                    | '˜'
+                    | '™'
+                    | '›'
+        ) && !c.is_alphabetic()
 }
 
 /// The readable passages around the matches `spans` in a line of a binary file: where each is,
@@ -636,17 +875,27 @@ pub fn row_text(bytes: &[u8]) -> String {
     s
 }
 
-/// The readable text in a binary file, with its places: characters of one byte (at least
-/// `shortest` of them) and UTF-16 text.
-pub fn strings(bytes: &[u8], shortest: usize, wide: bool) -> Vec<(usize, String)> {
-    let mut out: Vec<(usize, String)> = utf16_runs(bytes, wide)
+/// The readable text in a binary file, with its places: ASCII, UTF-8 and UTF-16 text of
+/// at least `shortest` characters.
+pub fn strings(bytes: &[u8], shortest: usize, rare: &RareLetters) -> Vec<(usize, String)> {
+    let mut out: Vec<(usize, String)> = utf16_runs(bytes, rare)
         .into_iter()
         .filter(|r| r.text.chars().count() >= shortest)
         .map(|r| (r.start, r.text))
         .collect();
+    let long = utf8_runs(bytes);
+    for &(start, end) in &long {
+        let text = String::from_utf8_lossy(&bytes[start..end]);
+        if text.chars().count() >= shortest {
+            out.push((start, text.into_owned()));
+        }
+    }
+    let mut long = long.into_iter().peekable();
     let mut start = 0;
     for part in bytes.split(|b| !matches!(b, b'\t' | 0x20..=0x7E)) {
-        if part.len() >= shortest.max(1) {
+        while long.next_if(|l| l.1 <= start).is_some() {}
+        let known = long.peek().is_some_and(|l| l.0 <= start);
+        if part.len() >= shortest.max(1) && !known {
             out.push((start, part.iter().map(|b| char::from(*b)).collect()));
         }
         start += part.len() + 1;
@@ -668,8 +917,12 @@ mod tests {
         s.encode_utf16().flat_map(u16::to_be_bytes).collect()
     }
 
-    fn texts(bytes: &[u8], wide: bool) -> Vec<String> {
-        utf16_runs(bytes, wide)
+    fn none() -> RareLetters {
+        RareLetters::default()
+    }
+
+    fn texts(bytes: &[u8], rare: &RareLetters) -> Vec<String> {
+        utf16_runs(bytes, rare)
             .into_iter()
             .map(|r| r.text)
             .collect()
@@ -682,7 +935,7 @@ mod tests {
                 for before in [&b"\x01\x02"[..], b"\x01\x02\x03", b"\0\0", b"\0\0\0", b""] {
                     for after in [&b"\0\0"[..], b"\0\0\0\0\0", b"\xFF\xFE", b""] {
                         let data = [before, &text, after].concat();
-                        let found = texts(&data, false);
+                        let found = texts(&data, &none());
                         assert!(
                             found.iter().any(|t| t.contains(word)),
                             "{word} in {data:02X?}: {found:?}"
@@ -704,13 +957,13 @@ mod tests {
     fn the_usual_byte_order_wins_when_both_end_alike() {
         // The four bytes in front are two letters when read with the high byte first.
         let data = [&b"\x95\x04\x34\x04\0\0"[..], &le("Planted"), b"\0\0"].concat();
-        let runs = utf16_runs(&data, false);
+        let runs = utf16_runs(&data, &none());
         let last = runs.last().unwrap();
         assert_eq!((last.start, last.text.as_str()), (6, "Planted"));
         assert_eq!(runs[0].text, "\u{434}\u{400}");
         // With the high byte first and other data behind, the last letter is not lost.
         let data = [&b"\0\0"[..], &be("needle"), b"\xFF\xFE"].concat();
-        assert!(texts(&data, false).iter().any(|t| t == "needle"));
+        assert!(texts(&data, &none()).iter().any(|t| t == "needle"));
     }
 
     #[test]
@@ -739,14 +992,14 @@ mod tests {
                     let usual = units
                         .windows(2)
                         .any(|w| w[0] >> 8 == w[1] >> 8 && !rare(w[0]));
-                    if usual && letters(&data, s, false) > 0 {
+                    if usual && letters(&data, s) > 0 {
                         out.push(s);
                     }
                 };
                 if quick {
                     likely_spans(&data, &mut add);
                 } else {
-                    every_span(&data, false, &mut add);
+                    every_span(&data, &mut add);
                 }
                 out.sort_unstable();
                 out
@@ -758,25 +1011,36 @@ mod tests {
     #[test]
     fn utf16_of_other_scripts_only_when_wanted() {
         let data = [&b"\x01\0\0"[..], &le("検索"), b"\0\0"].concat();
-        assert!(texts(&data, false).is_empty());
-        assert!(texts(&data, true).iter().any(|t| t.contains("検索")));
-        assert!(needs_wide("検索"));
-        assert!(!needs_wide("naïve مرحبا"));
+        assert!(texts(&data, &none()).is_empty());
+        assert!(
+            texts(&data, &RareLetters::of("検索"))
+                .iter()
+                .any(|t| t.contains("検索"))
+        );
+        assert!(!RareLetters::of("naïve مرحبا").any());
+        // One letter is enough, and ranges count as a whole.
+        for rare in ["索", "[一-龥]+"] {
+            let found = texts(&data, &RareLetters::of(rare));
+            assert!(found.contains(&"検索".to_string()), "{rare}: {found:?}");
+        }
+        // Usual letters before them are not a piece of their own.
+        let data = [&b"\0\0"[..], &le("version 検索"), b"\0\0"].concat();
+        assert_eq!(texts(&data, &RareLetters::of("検")), ["version 検索"]);
     }
 
     #[test]
     fn plain_text_and_short_data_have_no_utf16() {
-        assert!(utf16_runs(b"a b c d & e & f\r\nplain text", false).is_empty());
+        assert!(utf16_runs(b"a b c d & e & f\r\nplain text", &none()).is_empty());
         for n in 0..6 {
-            let _ = utf16_runs(&vec![0x20; n], true);
+            let _ = utf16_runs(&vec![0x20; n], &RareLetters::of("検"));
         }
-        assert!(utf16_runs(b"", false).is_empty());
+        assert!(utf16_runs(b"", &none()).is_empty());
     }
 
     #[test]
     fn utf16_lines_follow_the_line_they_are_in() {
         let data = [&b"\0one\n\0"[..], &le("wide"), b"\0\0\nthree"].concat();
-        let b = BinaryText::new(&data, false, false);
+        let b = BinaryText::new(&data, false, &none());
         let lines: Vec<&str> = b.text.lines().collect();
         assert_eq!(lines[0], "\0one");
         assert_eq!(lines[2], "wide");
@@ -827,7 +1091,7 @@ mod tests {
             ..BINARY
         };
         for force_utf8 in [false, true] {
-            let b = BinaryText::new(&data, force_utf8, false);
+            let b = BinaryText::new(&data, force_utf8, &none());
             let mut r = matcher(word, ExprType::Boolean)
                 .find(&b.text, &cfg)
                 .unwrap();
@@ -878,6 +1142,65 @@ mod tests {
             (r.lines[0].text.as_str(), r.lines[0].spans.len()),
             ("ab.c", 0)
         );
+    }
+
+    #[test]
+    fn utf8_text_with_its_places() {
+        let noise: Vec<u8> = (0..500u32).map(|i| 0x80 + (i * 37 % 64) as u8).collect();
+        let mut data = b"\0\0".to_vec();
+        let mut places = Vec::new();
+        for (n, text) in ["قال مرحبا بكم", "Größe: 5", "検索する", "le café noir"]
+            .iter()
+            .cycle()
+            .take(40)
+            .enumerate()
+        {
+            data.extend_from_slice(&noise[..n * 11]);
+            data.extend_from_slice([&b"\0"[..], b"\n", b"\x01\x80", b"\xE9\0"][n % 4]);
+            places.push((data.len(), *text));
+            data.extend_from_slice(text.as_bytes());
+            data.extend_from_slice([&b"\0"[..], b"\xFF", b"\n"][n % 3]);
+            // UTF-16 text between them, which becomes lines of its own.
+            data.extend([&b"\0\0"[..], &le("wide text"), b"\0\0"].concat());
+        }
+        let b = BinaryText::new(&data, false, &none());
+        for word in ["مرحبا", "Größe", "検索", "café", "noir"] {
+            let mut r = matcher(word, ExprType::Boolean)
+                .find(&b.text, &BINARY)
+                .unwrap();
+            b.locate(&mut r.lines, 0);
+            let mut found: Vec<usize> = r.lines.iter().map(|l| l.number as usize).collect();
+            found.sort_unstable();
+            let wanted: Vec<usize> = places
+                .iter()
+                .filter_map(|(at, text)| text.find(word).map(|i| at + i))
+                .collect();
+            assert_eq!(found, wanted, "{word}");
+            assert_eq!(r.hit_count, 10, "{word}");
+        }
+        let shown = strings(&data, 4, &none());
+        for (at, text) in places {
+            assert!(shown.contains(&(at, text.to_string())), "{at} {text}");
+        }
+        // Text of single bytes is still found.
+        let old = b"\0caf\xE9 noir\0\xDE\xAD\xBE";
+        let b = BinaryText::new(old, false, &none());
+        assert!(b.text.contains("café noir"));
+        assert!(b.text.ends_with("Þ\u{AD}¾"));
+    }
+
+    #[test]
+    fn single_bytes_are_read_as_windows_1252() {
+        let data: Vec<u8> = (0..5000u32)
+            .map(|i| (i * i / 7 + i) as u8)
+            .chain(0..=255)
+            .collect();
+        for size in [0, 1, 15, 16, 17, 100, data.len()] {
+            let mut out = Vec::new();
+            push_single(&mut out, &data[..size]);
+            let (text, _) = encoding_rs::WINDOWS_1252.decode_without_bom_handling(&data[..size]);
+            assert_eq!(String::from_utf8(out).unwrap(), text);
+        }
     }
 
     #[test]
@@ -954,7 +1277,7 @@ mod tests {
     fn strings_with_their_places() {
         let data = [&b"\x01\x02ab\0longer\0\0"[..], &le("wide text"), b"\0\0"].concat();
         assert_eq!(
-            strings(&data, 4, false),
+            strings(&data, 4, &none()),
             vec![(5, "longer".to_string()), (13, "wide text".to_string())]
         );
         assert!(row_text(b"AB\0").starts_with("41 42 00 "));

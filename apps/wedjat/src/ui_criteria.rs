@@ -534,7 +534,7 @@ pub fn options_drawer(app: &mut WedjatApp, ui: &mut Ui) {
             ui.label(
                 RichText::new(
                     "Otherwise, programs and other binary files are searched for text, including \
-                     UTF-16 text. To find exact bytes, set the type of the text to Hex bytes.",
+                     UTF-8 and UTF-16 text. To find exact bytes, set the type of the text to Hex bytes.",
                 )
                 .small()
                 .weak(),

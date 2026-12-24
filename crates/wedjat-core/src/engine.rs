@@ -1655,7 +1655,7 @@ impl Worker<'_> {
                         let file_name = job.virt.as_ref().map_or(&job.name, |v| &v.file_name);
                         let force_utf8 = self.force_utf8(file_name);
                         if binary && declared(&bytes).is_none() {
-                            let data = BinaryText::new(&bytes, force_utf8, matcher.is_wide());
+                            let data = BinaryText::new(&bytes, force_utf8, matcher.rare_letters());
                             self.match_piece(matcher, &job, &data.text, 1, Some((&data, 0)))
                                 .map(|m| (m, Some(crate::BINARY)))
                         } else {
@@ -1828,7 +1828,7 @@ impl Worker<'_> {
             if end > 0 {
                 let piece = &held[..end];
                 let data = (binary && decoder.is_none())
-                    .then(|| BinaryText::new(piece, force_utf8, matcher.is_wide()));
+                    .then(|| BinaryText::new(piece, force_utf8, matcher.rare_letters()));
                 let decoded;
                 let text = match &data {
                     Some(d) => {

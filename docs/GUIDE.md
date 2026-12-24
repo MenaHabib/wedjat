@@ -75,7 +75,7 @@ over several lines), plain text, whole words, fuzzy, exact bytes, and file diges
 ## Programs and other binary files
 
 Binary files, such as `.exe`, `.dll` and `.bin`, are searched like all others: type the text you look for. Wedjat finds it
-as plain characters and as UTF-16, which Windows programs use for much of their text. The results show the readable text
+as plain characters, as UTF-8, and as UTF-16, which Windows programs use for much of their text. The results show the readable text
 around each match, with its place in the file in front (`0x1F0` is 496 bytes after the start). The viewer shows all
 readable text of files up to 64 MB with its places.
 

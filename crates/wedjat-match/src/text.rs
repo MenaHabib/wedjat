@@ -187,7 +187,7 @@ enum Kind {
 #[derive(Debug, Clone)]
 pub struct TextMatcher {
     kind: Kind,
-    wide: bool,
+    rare: crate::binary::RareLetters,
 }
 
 impl TextMatcher {
@@ -215,7 +215,7 @@ impl TextMatcher {
                     true,
                 )?;
                 return Ok(TextMatcher {
-                    wide: crate::binary::needs_wide(input),
+                    rare: crate::binary::RareLetters::of(input),
                     kind: Kind::MultiLine {
                         re,
                         max_lines: opts.multiline_max_lines.max(1),
@@ -272,11 +272,10 @@ impl TextMatcher {
         } else {
             None
         };
+        let mut rare = crate::binary::RareLetters::default();
+        expr.terms.iter().for_each(|t| rare.add(&t.text));
         Ok(TextMatcher {
-            wide: expr
-                .terms
-                .iter()
-                .any(|t| crate::binary::needs_wide(&t.text)),
+            rare,
             kind: Kind::Bool(BoolMatcher {
                 positive: expr.positive_terms(),
                 without_terms,
@@ -289,10 +288,9 @@ impl TextMatcher {
         })
     }
 
-    /// Whether the expression holds letters that UTF-16 text in binary files is only searched
-    /// for on demand (see [`crate::binary::utf16_runs`]).
-    pub fn is_wide(&self) -> bool {
-        self.wide
+    /// The letters of the expression that UTF-16 text in binary files is searched for on demand.
+    pub fn rare_letters(&self) -> &crate::binary::RareLetters {
+        &self.rare
     }
 
     /// Whether each line is decided on its own, so that a text can be searched in pieces.

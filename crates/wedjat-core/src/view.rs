@@ -144,11 +144,12 @@ fn strings(bytes: &[u8], highlighter: Option<&Highlighter>) -> View {
     /// Shorter pieces are mostly no text; they are shown when a match is only in one of them.
     const SHORTEST: usize = 4;
     let matcher = highlighter.and_then(Highlighter::text);
-    let wide = matcher.is_some_and(|m| m.is_wide());
+    let none = binary::RareLetters::default();
+    let rare = matcher.map_or(&none, |m| m.rare_letters());
     let mut pieces = Vec::new();
     let mut marks = Vec::new();
     for shortest in [SHORTEST, 1] {
-        pieces = binary::strings(bytes, shortest, wide);
+        pieces = binary::strings(bytes, shortest, rare);
         let joined: Vec<&str> = pieces.iter().map(|(_, t)| t.as_str()).collect();
         marks = matcher
             .map(|m| m.marks(&joined.join("\n")))
