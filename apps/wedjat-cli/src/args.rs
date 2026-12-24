@@ -64,7 +64,8 @@ What to find
   -n, --name <EXPR>            File-name expression (default type: wildcard, e.g. *.txt;*.md)
   -t, --text <EXPR>            Content expression (default type: boolean, e.g. invoice AND paid)
       --name-type <TYPE>       wildcard, regex, boolean, plain, boolean-regex, word, fuzzy
-      --text-type <TYPE>       boolean, regex, multiline, plain, boolean-regex, word, hash, fuzzy
+      --text-type <TYPE>       boolean, regex, multiline, plain, boolean-regex, word, fuzzy,
+                               hash, hex (exact bytes, e.g. DE AD ?? EF; ?? is any byte)
       --location-syntax <S>    How folder filters are read: plain (default), regex, boolean
       --name-case              Match case in file names
       --text-case              Match case in contents
@@ -205,6 +206,7 @@ fn text_type(v: &str) -> Result<ExprType, String> {
         "boolean-regex" => ExprType::BooleanRegex,
         "word" => ExprType::WholeWord,
         "hash" => ExprType::FileHash,
+        "hex" => ExprType::HexBytes,
         "fuzzy" => ExprType::Fuzzy,
         _ => return Err(format!("unknown text type '{v}'")),
     })

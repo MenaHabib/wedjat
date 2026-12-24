@@ -24,6 +24,8 @@ fn caption(ui: &mut Ui, text: &str) {
 fn type_combo(ui: &mut Ui, id: &str, value: &mut ExprType, choices: &[ExprType]) {
     ComboBox::from_id_salt(id)
         .width(118.0)
+        // All types without scrolling.
+        .height(400.0)
         .selected_text(RichText::new(type_label(*value)).small())
         .show_ui(ui, |ui| {
             for t in choices {
@@ -181,7 +183,11 @@ pub fn search_bar(app: &mut WedjatApp, ui: &mut Ui) {
                 start |= input(
                     ui,
                     &mut f.text,
-                    "e.g. invoice AND paid",
+                    match f.text_type {
+                        ExprType::HexBytes => "e.g. DE AD ?? EF",
+                        ExprType::FileHash => "e.g. an MD5 or SHA-256 digest",
+                        _ => "e.g. invoice AND paid",
+                    },
                     &texts,
                     w_text,
                     false,
@@ -484,7 +490,6 @@ pub fn options_drawer(app: &mut WedjatApp, ui: &mut Ui) {
             ui.checkbox(&mut f.whole_file, "Boolean expressions span the whole file");
             ui.checkbox(&mut f.term_wildcards, "* and ? are wildcards in terms");
             ui.checkbox(&mut f.name_in_text, "Also match the file name");
-            ui.checkbox(&mut f.exclude_binary, "Skip binary files");
             ui.checkbox(&mut f.accented_ranges, "[a-z] in regular expressions finds é, too")
                 .on_hover_text("Ranges of letters include the accented forms of those letters");
             egui::Grid::new("text_opts").num_columns(2).show(ui, |ui| {
@@ -523,6 +528,17 @@ pub fn options_drawer(app: &mut WedjatApp, ui: &mut Ui) {
                 ui.add(egui::DragValue::new(&mut f.context_lines).range(0..=20));
                 ui.end_row();
             });
+        });
+        section(ui, "Binary files", false, |ui| {
+            ui.checkbox(&mut f.exclude_binary, "Skip binary files");
+            ui.label(
+                RichText::new(
+                    "Otherwise, programs and other binary files are searched for text, including \
+                     UTF-16 text. To find exact bytes, set the type of the text to Hex bytes.",
+                )
+                .small()
+                .weak(),
+            );
         });
         section(ui, "Documents", false, |ui| {
             let d = &mut f.documents;

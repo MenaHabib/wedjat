@@ -27,6 +27,9 @@ wedjat_string_free(json);
 the search runs. One search may be used from several threads, for example to cancel it while another thread waits for
 results; call `wedjat_search_free` last, when no other call is running. An internal error is reported as an error, not a crash.
 
+The `number` of a line counts from 1. In binary files, it is the place of the match in the file, in bytes from 0, and
+`place` holds it in hexadecimal, such as `0x1F0`.
+
 ## .NET
 
 [`bindings/dotnet/Wedjat`](../bindings/dotnet/Wedjat) wraps the C API for .NET 8 and later:

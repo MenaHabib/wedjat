@@ -43,6 +43,7 @@ the open items here.
 - [x] Optionally accented letters inside regular-expression character ranges (`[a-z]` finding `é`)
 - [x] Multi-line regular expressions with a limit on how many lines a match may span
 - [x] File digests: MD5, SHA-1, SHA-256, SHA-512, from a list or a list file
+- [x] Exact bytes in hexadecimal, with `??` for any byte
 - [x] Optionally match the file name or path as well as the content
 
 ## Locations
@@ -80,7 +81,8 @@ the open items here.
 - [x] Line endings: CR LF, LF, and optionally a lone CR
 - [x] Symbolic links followed or not
 - [ ] Paths longer than 260 characters on Windows (built, not tried)
-- [x] Optionally skip binary files
+- [x] Binary files searched for text, including UTF-16 text between other data, or skipped
+- [x] Matches in binary files with their places in the file; in the viewer, all readable text or a listing of the bytes
 - [x] Text encodings: byte-order marks (UTF-8, UTF-16 LE/BE), XML declarations, UTF-8 detection, per-extension default
 
 ## File formats

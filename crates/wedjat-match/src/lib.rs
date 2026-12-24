@@ -13,9 +13,11 @@
 //!   whole text, and reports matching lines with hit positions.
 //! * [`name::NameMatcher`] matches file names with wildcard or text expressions.
 //! * [`hash::HashMatcher`] matches files by MD5/SHA digests.
+//! * [`binary`] finds exact bytes, and UTF-16 text in binary files.
 //! * [`encoding`] decodes file bytes into text.
 
 mod accents;
+pub mod binary;
 pub mod encoding;
 pub mod fuzzy;
 pub mod hash;
@@ -23,6 +25,7 @@ pub mod name;
 mod re;
 pub mod text;
 
+pub use binary::HexMatcher;
 pub use fuzzy::FuzzySensitivity;
 pub use hash::{HashAlgorithm, HashMatcher};
 pub use name::NameMatcher;

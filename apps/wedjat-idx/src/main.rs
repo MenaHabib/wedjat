@@ -563,7 +563,7 @@ fn search(reg: &Registry, a: &Args) -> Result<ExitCode, String> {
                 say!("{}", hit.path.display());
                 if lines {
                     for l in &hit.lines {
-                        say!("{:>8}: {}", l.number, l.text);
+                        say!("{:>8}: {}", hit.place(l), l.text);
                     }
                 }
             }

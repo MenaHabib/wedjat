@@ -18,6 +18,7 @@ mod engine;
 mod model;
 pub mod paths;
 pub mod policy;
+mod view;
 
 pub use containers::{
     EntryText, VirtualItem, extract_virtual_temp, for_each_entry, opens, read_virtual,
@@ -26,6 +27,7 @@ pub use containers::{
 pub use documents::{DocumentReader, READERS_VERSION, read_document};
 pub use engine::{Highlighter, Lookup, LookupFn, Search, run_to_end, start, start_with_lookup};
 pub use model::*;
+pub use view::{View, view};
 pub use wedjat_container::Kind as ContainerKind;
 pub use wedjat_extract::Format as DocumentFormat;
 

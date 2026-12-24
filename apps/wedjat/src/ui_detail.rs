@@ -233,7 +233,7 @@ fn matches(tab: &mut SearchTab, ui: &mut Ui, look: Look) -> Option<DetailAction>
                             ui.add_space(18.0);
                         }
                         ui.label(
-                            RichText::new(format!("{:>6}", line.number))
+                            RichText::new(format!("{:>6}", hit.place(line)))
                                 .font(widgets::mono())
                                 .weak(),
                         );
@@ -274,7 +274,12 @@ fn matches(tab: &mut SearchTab, ui: &mut Ui, look: Look) -> Option<DetailAction>
                                 ui.close();
                             }
                             ui.separator();
-                            if ui
+                            if hit.has_places() {
+                                if ui.button("Copy the place in the file").clicked() {
+                                    ui.ctx().copy_text(hit.place(line));
+                                    ui.close();
+                                }
+                            } else if ui
                                 .button(format!("Open in editor at line {}", line.number))
                                 .clicked()
                             {

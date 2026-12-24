@@ -35,7 +35,9 @@ impl NameMatcher {
         }
         match ty {
             ExprType::Wildcard => Ok(NameMatcher::Wildcard(WildcardMatcher::new(expr, wildcard)?)),
-            ExprType::FileHash => Err("file-hash expressions cannot match names".into()),
+            ExprType::FileHash | ExprType::HexBytes => {
+                Err("file digests and bytes cannot match names".into())
+            }
             _ => {
                 let opts = TextMatchOptions {
                     whole_text: false,

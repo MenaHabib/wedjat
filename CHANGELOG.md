@@ -1,5 +1,14 @@
 # Changes
 
+## 1.0.0-beta.2 (not released yet)
+
+- **Binary files:** text in UTF-16, which Windows programs use for much of their text, is now found in binary files as
+  well. Before, only text in plain characters was found.
+- **Exact bytes:** the new type "Hex bytes" beside the text field finds bytes such as `DE AD ?? EF` in any file
+  (`--text-type hex` in the console).
+- **Places:** matches in binary files are shown with their place in the file, such as `0x1F0`, and with the readable text
+  around them, in place of line numbers and unreadable characters. This also helps with raw disk and memory images.
+
 ## 1.0.0-beta.1
 
 The first version for trying out, for Windows and Linux. Please report what goes wrong in the

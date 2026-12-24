@@ -439,6 +439,27 @@ pub struct FileHit {
     pub source: Option<VirtualSource>,
 }
 
+/// The [`FileHit::encoding`] of text found in a binary file.
+pub const BINARY: &str = "binary";
+/// The [`FileHit::encoding`] of bytes found by a search for bytes.
+pub const BYTES: &str = "bytes";
+
+impl FileHit {
+    /// Whether the numbers of the lines are places in the file, in bytes.
+    pub fn has_places(&self) -> bool {
+        matches!(self.encoding.as_deref(), Some(BINARY | BYTES))
+    }
+
+    /// Where a line is, for display: its number, or its place in a binary file, such as `0x1F0`.
+    pub fn place(&self, line: &wedjat_match::LineHit) -> String {
+        if self.has_places() {
+            format!("0x{:X}", line.number)
+        } else {
+            line.number.to_string()
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MessageLevel {
     Info,

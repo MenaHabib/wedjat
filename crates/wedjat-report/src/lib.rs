@@ -565,7 +565,11 @@ impl<W: Write> Exporter<W> {
         match self.opts.format {
             Format::Text if self.opts.layout == Layout::Rows && content && !lines.is_empty() => {
                 for l in lines {
-                    s.push_str(&format!("{path}\t{}\t{}\n", l.number, one_line(&l.text)));
+                    s.push_str(&format!(
+                        "{path}\t{}\t{}\n",
+                        hit.place(l),
+                        one_line(&l.text)
+                    ));
                 }
             }
             Format::Text => {
@@ -579,7 +583,7 @@ impl<W: Write> Exporter<W> {
                                 s.push_str(&format!("{:>8}- {b}\n", first + i as u64));
                             }
                         }
-                        s.push_str(&format!("{:>8}: {}\n", l.number, l.text));
+                        s.push_str(&format!("{:>8}: {}\n", hit.place(l), l.text));
                         if self.opts.surrounding {
                             for (i, a) in l.after.iter().enumerate() {
                                 s.push_str(&format!("{:>8}- {a}\n", l.number + 1 + i as u64));
@@ -600,7 +604,11 @@ impl<W: Write> Exporter<W> {
                 let base = self.row(hit, field, sep);
                 if content && !lines.is_empty() {
                     for l in lines {
-                        s.push_str(&format!("{base}{sep}{}{sep}{}\n", l.number, field(&l.text)));
+                        s.push_str(&format!(
+                            "{base}{sep}{}{sep}{}\n",
+                            hit.place(l),
+                            field(&l.text)
+                        ));
                     }
                 } else if content {
                     s.push_str(&format!("{base}{sep}{sep}\n"));
@@ -614,7 +622,7 @@ impl<W: Write> Exporter<W> {
                 s.push('\n');
                 if content {
                     for l in lines {
-                        s.push_str(&format!("\t{}\t{}\n", l.number, tab_field(&l.text)));
+                        s.push_str(&format!("\t{}\t{}\n", hit.place(l), tab_field(&l.text)));
                     }
                 }
             }
@@ -625,7 +633,7 @@ impl<W: Write> Exporter<W> {
                     for l in lines {
                         s.push_str(&format!(
                             "    <line number=\"{}\">{}</line>\n",
-                            l.number,
+                            hit.place(l),
                             xml_escape(&l.text)
                         ));
                     }
@@ -657,7 +665,7 @@ impl<W: Write> Exporter<W> {
                     for l in lines {
                         s.push_str(&format!(
                             "<tr><td class=\"n\">{}</td><td><pre>{}</pre></td></tr>\n",
-                            l.number,
+                            hit.place(l),
                             html_line(l)
                         ));
                     }

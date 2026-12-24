@@ -293,6 +293,7 @@ pub fn type_label(t: ExprType) -> &'static str {
         ExprType::Regex => "Regex",
         ExprType::MultiLineRegex => "Multi-line regex",
         ExprType::FileHash => "File digest",
+        ExprType::HexBytes => "Hex bytes",
     }
 }
 
@@ -306,13 +307,14 @@ pub const NAME_TYPES: [ExprType; 7] = [
     ExprType::Fuzzy,
 ];
 
-pub const TEXT_TYPES: [ExprType; 8] = [
+pub const TEXT_TYPES: [ExprType; 9] = [
     ExprType::Boolean,
     ExprType::Regex,
     ExprType::MultiLineRegex,
     ExprType::Plain,
     ExprType::BooleanRegex,
     ExprType::WholeWord,
+    ExprType::HexBytes,
     ExprType::FileHash,
     ExprType::Fuzzy,
 ];

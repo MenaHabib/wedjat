@@ -21,7 +21,7 @@
 
 use crate::fuzzy::{FuzzySensitivity, FuzzyTerm};
 use crate::re::Re;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use wedjat_expr::boolean::{self, BoolExpr, FileLoader, LineRange, Node, Term, TermKind};
 
 /// Expression types available for file names and contents.
@@ -46,6 +46,8 @@ pub enum ExprType {
     MultiLineRegex,
     /// File digests (contents only).
     FileHash,
+    /// Exact bytes in hexadecimal (contents only).
+    HexBytes,
 }
 
 /// Regular-expression dialect.
@@ -104,6 +106,9 @@ pub struct LineConfig {
     pub max_line_chars: Option<usize>,
     /// Number given to the first line (normally 1).
     pub first_line_number: u64,
+    /// The text is that of a binary file: the readable passages around hits are returned in
+    /// place of lines, and their numbers are places (in bytes) in the text.
+    pub binary: bool,
 }
 
 impl Default for LineConfig {
@@ -114,6 +119,7 @@ impl Default for LineConfig {
             context: 0,
             max_line_chars: None,
             first_line_number: 1,
+            binary: false,
         }
     }
 }
@@ -181,6 +187,7 @@ enum Kind {
 #[derive(Debug, Clone)]
 pub struct TextMatcher {
     kind: Kind,
+    wide: bool,
 }
 
 impl TextMatcher {
@@ -208,6 +215,7 @@ impl TextMatcher {
                     true,
                 )?;
                 return Ok(TextMatcher {
+                    wide: crate::binary::needs_wide(input),
                     kind: Kind::MultiLine {
                         re,
                         max_lines: opts.multiline_max_lines.max(1),
@@ -217,7 +225,7 @@ impl TextMatcher {
             ExprType::Boolean | ExprType::BooleanRegex | ExprType::WholeWord | ExprType::Fuzzy => {
                 boolean::parse(input, loader).map_err(|e| e.to_string())?
             }
-            ExprType::Wildcard | ExprType::FileHash => {
+            ExprType::Wildcard | ExprType::FileHash | ExprType::HexBytes => {
                 return Err(format!("{ty:?} expressions are not text expressions"));
             }
         };
@@ -265,6 +273,10 @@ impl TextMatcher {
             None
         };
         Ok(TextMatcher {
+            wide: expr
+                .terms
+                .iter()
+                .any(|t| crate::binary::needs_wide(&t.text)),
             kind: Kind::Bool(BoolMatcher {
                 positive: expr.positive_terms(),
                 without_terms,
@@ -275,6 +287,12 @@ impl TextMatcher {
                 expr,
             }),
         })
+    }
+
+    /// Whether the expression holds letters that UTF-16 text in binary files is only searched
+    /// for on demand (see [`crate::binary::utf16_runs`]).
+    pub fn is_wide(&self) -> bool {
+        self.wide
     }
 
     /// Whether each line is decided on its own, so that a text can be searched in pieces.
@@ -315,6 +333,34 @@ impl TextMatcher {
             index += 1;
         }
         None
+    }
+
+    /// The lines with a hit of any non-negated term, whether or not the whole expression is
+    /// true for them, for marking the hits in another view of a text that matched.
+    pub fn marks(&self, text: &str) -> Vec<LineHit> {
+        let cfg = LineConfig {
+            max_lines: usize::MAX,
+            ..LineConfig::default()
+        };
+        let Kind::Bool(b) = &self.kind else {
+            return self.find(text, &cfg).map(|r| r.lines).unwrap_or_default();
+        };
+        let lines = Lines::split(text, false);
+        let mut by_line: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
+        for (term, _) in b.terms.iter().zip(&b.positive).filter(|(_, p)| **p) {
+            for o in collect_occurrences(term, text, &lines) {
+                let start = lines.starts[o.line];
+                let spans = by_line.entry(o.line).or_default();
+                spans.push((o.start - start, o.end - start));
+            }
+        }
+        by_line
+            .into_iter()
+            .map(|(line, mut spans)| {
+                spans.sort_unstable();
+                build_line(text, &lines, line, line, merge_spans(spans), &cfg)
+            })
+            .collect()
     }
 
     /// Finds matching lines in `text`.
@@ -687,10 +733,10 @@ impl BoolMatcher {
             m
         };
 
-        let mut result = TextMatch {
-            matched_lines: matching.len() as u64,
-            ..TextMatch::default()
-        };
+        let mut result = TextMatch::default();
+        if !cfg.binary {
+            result.matched_lines = matching.len() as u64;
+        }
         for (n, &line) in matching.iter().enumerate() {
             let start = lines.starts[line];
             let mut spans: Vec<(usize, usize)> = eval
@@ -704,7 +750,9 @@ impl BoolMatcher {
             spans.sort_unstable();
             let spans = merge_spans(spans);
             result.hit_count += spans.len() as u64;
-            if n < cfg.max_lines {
+            if cfg.binary {
+                add_passages(&mut result, text, (start, lines.ends[line]), &spans, cfg);
+            } else if n < cfg.max_lines {
                 result
                     .lines
                     .push(build_line(text, &lines, line, line, spans, cfg));
@@ -723,6 +771,30 @@ fn merge_spans(spans: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
         }
     }
     out
+}
+
+/// Adds the readable passages around the hits `spans` in the line at `start..end`.
+fn add_passages(
+    result: &mut TextMatch,
+    text: &str,
+    (start, end): (usize, usize),
+    spans: &[(usize, usize)],
+    cfg: &LineConfig,
+) {
+    let body = &text[start..end];
+    for ((from, to), places) in crate::binary::passages(body, spans, cfg.max_line_chars) {
+        result.matched_lines += 1;
+        if result.lines.len() < cfg.max_lines {
+            result.lines.push(LineHit {
+                // The first match, or the start of a passage without one.
+                number: (start + places.first().map_or(from, |p| p.0)) as u64,
+                text: crate::binary::readable(&body[from..to]),
+                spans: places.iter().map(|(s, e)| (s - from, e - from)).collect(),
+                before: Vec::new(),
+                after: Vec::new(),
+            });
+        }
+    }
 }
 
 fn build_line(
@@ -753,7 +825,7 @@ fn build_line(
     }
 }
 
-fn floor_boundary(s: &str, mut i: usize) -> usize {
+pub(crate) fn floor_boundary(s: &str, mut i: usize) -> usize {
     i = i.min(s.len());
     while i > 0 && !s.is_char_boundary(i) {
         i -= 1;
@@ -816,9 +888,11 @@ fn find_multiline(re: &Re, max_lines: usize, text: &str, cfg: &LineConfig) -> Op
     if groups.is_empty() {
         return None;
     }
-    result.matched_lines = groups.len() as u64;
+    if !cfg.binary {
+        result.matched_lines = groups.len() as u64;
+    }
     for (n, (first, last, spans)) in groups.into_iter().enumerate() {
-        if n >= cfg.max_lines {
+        if n >= cfg.max_lines && !cfg.binary {
             break;
         }
         let base = lines.starts[first];
@@ -826,7 +900,11 @@ fn find_multiline(re: &Re, max_lines: usize, text: &str, cfg: &LineConfig) -> Op
         let spans = spans
             .into_iter()
             .map(|(s, e)| (s - base, e.min(end).max(s) - base))
-            .collect();
+            .collect::<Vec<_>>();
+        if cfg.binary {
+            add_passages(&mut result, text, (base, end), &spans, cfg);
+            continue;
+        }
         result
             .lines
             .push(build_line(text, &lines, first, last, spans, cfg));

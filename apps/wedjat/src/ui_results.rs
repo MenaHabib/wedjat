@@ -362,6 +362,7 @@ fn apply(app: &mut WedjatApp, ui: &Ui, actions: Vec<Action>) {
                     .tab()
                     .results
                     .get(idx)
+                    .filter(|h| !h.has_places())
                     .and_then(|h| h.lines.first())
                     .map_or(1, |l| l.number);
                 app.edit_result(idx, line);

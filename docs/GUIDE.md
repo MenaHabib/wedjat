@@ -70,7 +70,25 @@ Boolean expressions are the usual kind:
 
 `AND`, `OR` and `NOT` are written in capitals. Expressions are checked line by line; "Boolean expressions span the whole
 file" (More options → Text matching) checks the file as a whole. Other kinds of search are regular expressions (also
-over several lines), plain text, whole words, fuzzy, and file digests (MD5, SHA-1, SHA-256, SHA-512).
+over several lines), plain text, whole words, fuzzy, exact bytes, and file digests (MD5, SHA-1, SHA-256, SHA-512).
+
+## Programs and other binary files
+
+Binary files, such as `.exe`, `.dll` and `.bin`, are searched like all others: type the text you look for. Wedjat finds it
+as plain characters and as UTF-16, which Windows programs use for much of their text. The results show the readable text
+around each match, with its place in the file in front (`0x1F0` is 496 bytes after the start). The viewer shows all
+readable text of files up to 64 MB with its places.
+
+To find exact bytes, change the box beside **Text in file** to **Hex bytes**:
+
+| You type | It finds |
+|---|---|
+| `DE AD BE EF` | these four bytes (`deadbeef` and `0xDE 0xAD 0xBE 0xEF` work, too) |
+| `4D 5A ?? 00` | `??` is any byte |
+
+This works for raw disk and memory images as well; leave "Boolean expressions span the whole file" off for
+those. Text that is compressed or encrypted inside a file cannot be found this way. Archives are unpacked first. To leave
+binary files out, tick More options → Binary files → "Skip binary files".
 
 ## Folders
 

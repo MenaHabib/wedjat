@@ -26,10 +26,11 @@ use wedjat_container::Kind as ContainerKind;
 use wedjat_expr::boolean::{TermKind, from_term_list};
 use wedjat_expr::normalize_quotes;
 use wedjat_expr::wildcard::WildcardOptions;
+use wedjat_match::binary::{BinaryText, HexSearch};
 use wedjat_match::encoding::{declared, decode, is_binary};
 use wedjat_match::{
-    ExprType, HashMatcher, LineConfig, NameMatcher, TextMatch, TextMatchOptions, TextMatcher,
-    take_limit_hit,
+    ExprType, HashMatcher, HexMatcher, LineConfig, NameMatcher, TextMatch, TextMatchOptions,
+    TextMatcher, take_limit_hit,
 };
 use wedjat_walk::{AttributeFilter, Attributes, Resolved, WalkEvent, WalkOptions, attributes_of};
 
@@ -130,6 +131,7 @@ enum Content {
     None,
     Text(Box<TextMatcher>),
     Hash(HashMatcher),
+    Hex(HexMatcher),
 }
 
 #[derive(Clone, Copy)]
@@ -388,6 +390,7 @@ fn prepare(criteria: &SearchCriteria, options: &SearchOptions) -> Result<Prepare
             context: options.context_lines,
             max_line_chars: options.max_line_chars,
             first_line_number: 1,
+            binary: false,
         },
         exclude_binary: options.exclude_binary,
         utf8_exts: options
@@ -481,6 +484,8 @@ fn compile_content(
             None => content_text.clone(),
         };
         Content::Hash(HashMatcher::new(&list, &options.hash_algorithms)?)
+    } else if criteria.content_type == ExprType::HexBytes {
+        Content::Hex(HexMatcher::new(&content_text)?)
     } else if criteria.content_type == ExprType::Wildcard {
         return Err("wildcard expressions apply to file names only".into());
     } else {
@@ -525,6 +530,7 @@ fn base_text_options(options: &SearchOptions) -> TextMatchOptions {
 /// Highlights every match of a search's content criterion in a whole text, for file viewers.
 pub struct Highlighter {
     matcher: Option<Box<TextMatcher>>,
+    hex: Option<HexMatcher>,
     cr_line_ends: bool,
 }
 
@@ -538,11 +544,14 @@ impl Highlighter {
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| PathBuf::from("."));
         let content = compile_content(criteria, options, &cwd, base_text_options(options))?;
+        let (matcher, hex) = match content {
+            Content::Text(m) => (Some(m), None),
+            Content::Hex(h) => (None, Some(h)),
+            _ => (None, None),
+        };
         Ok(Highlighter {
-            matcher: match content {
-                Content::Text(m) => Some(m),
-                _ => None,
-            },
+            matcher,
+            hex,
             cr_line_ends: options.cr_line_ends,
         })
     }
@@ -550,6 +559,15 @@ impl Highlighter {
     /// The index of the search term that produced `span` in `line` (for term colours).
     pub fn term_index(&self, line: &str, span: (usize, usize)) -> Option<usize> {
         self.matcher.as_ref()?.term_index(line, span)
+    }
+
+    /// The bytes searched for, if that is what the search is about.
+    pub(crate) fn hex(&self) -> Option<&HexMatcher> {
+        self.hex.as_ref()
+    }
+
+    pub(crate) fn text(&self) -> Option<&TextMatcher> {
+        self.matcher.as_deref()
     }
 
     /// All matching lines of `text` with their match spans (line numbers start at 1).
@@ -563,6 +581,7 @@ impl Highlighter {
             context: 0,
             max_line_chars: None,
             first_line_number: 1,
+            binary: false,
         };
         m.find(text, &cfg).map(|r| r.lines).unwrap_or_default()
     }
@@ -1412,20 +1431,22 @@ impl Worker<'_> {
     /// Runs the text matcher, adding the file name or path as line 0 when configured, then
     /// the script's line filter.
     fn match_text(&self, matcher: &TextMatcher, job: &Job, text: &str) -> Option<TextMatch> {
-        self.match_piece(matcher, job, text, 1)
+        self.match_piece(matcher, job, text, 1, None)
     }
 
     /// Like [`match_text`](Self::match_text) for a piece of a text that starts at line
-    /// `first_line`. The name or path is added to the first piece only.
+    /// `first_line`. The name or path is added to the first piece only. `binary` is
+    /// given for the text of a binary file, with the place of the piece in the file.
     fn match_piece(
         &self,
         matcher: &TextMatcher,
         job: &Job,
         text: &str,
         first_line: u64,
+        binary: Option<(&BinaryText, u64)>,
     ) -> Option<TextMatch> {
         take_limit_hit();
-        let found = self.match_inner(matcher, job, text, first_line);
+        let found = self.match_inner(matcher, job, text, first_line, binary);
         if take_limit_hit() {
             self.report(
                 MessageLevel::Warning,
@@ -1444,11 +1465,14 @@ impl Worker<'_> {
         job: &Job,
         text: &str,
         first_line: u64,
+        binary: Option<(&BinaryText, u64)>,
     ) -> Option<TextMatch> {
         let p = self.p;
         let line_filter = p.script.as_ref().is_some_and(|s| s.lines);
         let mut cfg = p.line_cfg;
         cfg.first_line_number = first_line;
+        cfg.binary = binary.is_some();
+        let mut added = 0;
         if line_filter {
             // The filter decides which lines count, so collect them all first.
             cfg.max_lines = usize::MAX;
@@ -1462,9 +1486,17 @@ impl Worker<'_> {
                     _ => job.path.to_string_lossy().into_owned(),
                 };
                 cfg.first_line_number = 0;
+                added = prefix.len() as u64 + 1;
                 matcher.find(&format!("{prefix}\n{text}"), &cfg)
             }
-        }?;
+        };
+        let mut found = found?;
+        if let Some((data, base)) = binary {
+            for l in &mut found.lines {
+                l.number = l.number.saturating_sub(added);
+            }
+            data.locate(&mut found.lines, base);
+        }
         if !line_filter {
             return Some(found);
         }
@@ -1597,6 +1629,17 @@ impl Worker<'_> {
                 Some(bytes) => h.find(&bytes).map(|m| (m, None)),
                 None => return,
             },
+            Content::Hex(h) if large => self.search_bytes(h, &job),
+            Content::Hex(h) => match self.read_bytes(&job) {
+                Some(bytes) if p.exclude_binary && is_binary(&bytes) => None,
+                Some(bytes) => h
+                    .find(&bytes, p.line_cfg.max_lines)
+                    .map(|m| (m, Some(crate::BYTES))),
+                None => {
+                    add(&self.c.excluded_by_content, 1);
+                    return;
+                }
+            },
             Content::Text(matcher) => match reader {
                 Some(reader) => self.search_document(matcher, &job, reader),
                 None if large && matcher.is_line_based() => self.search_pieces(matcher, &job),
@@ -1605,13 +1648,21 @@ impl Worker<'_> {
                         add(&self.c.excluded_by_content, 1);
                         return;
                     };
-                    if p.exclude_binary && is_binary(&bytes) {
+                    let binary = is_binary(&bytes);
+                    if p.exclude_binary && binary {
                         None
                     } else {
                         let file_name = job.virt.as_ref().map_or(&job.name, |v| &v.file_name);
-                        let decoded = decode(&bytes, self.force_utf8(file_name));
-                        self.match_text(matcher, &job, &decoded.text)
-                            .map(|m| (m, Some(decoded.encoding)))
+                        let force_utf8 = self.force_utf8(file_name);
+                        if binary && declared(&bytes).is_none() {
+                            let data = BinaryText::new(&bytes, force_utf8, matcher.is_wide());
+                            self.match_piece(matcher, &job, &data.text, 1, Some((&data, 0)))
+                                .map(|m| (m, Some(crate::BINARY)))
+                        } else {
+                            let decoded = decode(&bytes, force_utf8);
+                            self.match_text(matcher, &job, &decoded.text)
+                                .map(|m| (m, Some(decoded.encoding)))
+                        }
                     }
                 }
             },
@@ -1654,6 +1705,39 @@ impl Worker<'_> {
         }
     }
 
+    /// Searches a file for exact bytes without holding it in memory.
+    fn search_bytes(
+        &self,
+        matcher: &HexMatcher,
+        job: &Job,
+    ) -> Option<(TextMatch, Option<&'static str>)> {
+        let mut search = HexSearch::new(matcher, self.p.line_cfg.max_lines);
+        let r = File::open(&job.path).and_then(|mut f| {
+            let mut buf = vec![0u8; 4 * 1024 * 1024];
+            let mut first = true;
+            while !self.cancelled() {
+                let n = f.read(&mut buf)?;
+                if first && self.p.exclude_binary && is_binary(&buf[..n]) {
+                    break;
+                }
+                first = false;
+                search.add(&buf[..n], n == 0);
+                if n == 0 {
+                    break;
+                }
+            }
+            Ok(())
+        });
+        if let Err(e) = r {
+            self.report(
+                MessageLevel::Error,
+                &job.path,
+                format!("cannot read file: {e}"),
+            );
+        }
+        search.finish().map(|m| (m, Some(crate::BYTES)))
+    }
+
     /// Searches a large text file piece by piece. Pieces end at line ends, so nothing is
     /// missed; only the surrounding lines shown with a hit can be cut off between two pieces.
     fn search_pieces(
@@ -1682,6 +1766,9 @@ impl Worker<'_> {
         let mut raw: Vec<u8> = Vec::new();
         let mut line = 1u64;
         let mut first = true;
+        let mut binary = false;
+        // The place of the bytes in `held` in a binary file.
+        let mut base = 0;
         let mut total: Option<TextMatch> = None;
         loop {
             if self.cancelled() {
@@ -1698,7 +1785,8 @@ impl Worker<'_> {
             let last = n == 0;
             let mut fresh = raw.as_slice();
             if first {
-                if p.exclude_binary && is_binary(&raw) {
+                binary = is_binary(&raw);
+                if p.exclude_binary && binary {
                     return None;
                 }
                 if let Some((enc, mark)) = declared(&raw) {
@@ -1720,8 +1808,12 @@ impl Worker<'_> {
                 }
                 None => held.extend_from_slice(fresh),
             }
-            let end = if last || held.len() > LONGEST_LINE {
+            let end = if last {
                 held.len()
+            } else if held.len() > LONGEST_LINE {
+                // In a binary file between two texts, so that no word is cut in two.
+                let zeros = binary.then(|| held.windows(2).rposition(|w| w == [0, 0]));
+                zeros.flatten().map_or(held.len(), |i| i + 2)
             } else {
                 match held.iter().rposition(|b| is_end(*b)) {
                     // A carriage return at the very end may belong to a line feed to come.
@@ -1734,9 +1826,23 @@ impl Worker<'_> {
                 }
             };
             if end > 0 {
-                let decoded = decode(&held[..end], force_utf8 || decoder.is_some());
-                encoding.get_or_insert(decoded.encoding);
-                if let Some(m) = self.match_piece(matcher, job, &decoded.text, line) {
+                let piece = &held[..end];
+                let data = (binary && decoder.is_none())
+                    .then(|| BinaryText::new(piece, force_utf8, matcher.is_wide()));
+                let decoded;
+                let text = match &data {
+                    Some(d) => {
+                        encoding = Some(crate::BINARY);
+                        d.text.as_ref()
+                    }
+                    None => {
+                        decoded = decode(piece, force_utf8 || decoder.is_some());
+                        encoding.get_or_insert(decoded.encoding);
+                        decoded.text.as_ref()
+                    }
+                };
+                let place = data.as_ref().map(|d| (d, base));
+                if let Some(m) = self.match_piece(matcher, job, text, line, place) {
                     match &mut total {
                         None => total = Some(m),
                         Some(t) => {
@@ -1747,7 +1853,7 @@ impl Worker<'_> {
                         }
                     }
                 }
-                let bytes = decoded.text.as_bytes();
+                let bytes = text.as_bytes();
                 line += bytes
                     .iter()
                     .enumerate()
@@ -1755,7 +1861,7 @@ impl Worker<'_> {
                         **b == b'\n' || (cr && **b == b'\r' && bytes.get(i + 1) != Some(&b'\n'))
                     })
                     .count() as u64;
-                drop(decoded);
+                base += end as u64;
                 held.drain(..end);
             }
             if last {
@@ -2047,6 +2153,129 @@ mod tests {
         });
         assert_eq!(names(&hits), vec!["report.txt"]);
         assert_eq!(hits[0].lines.len(), 3);
+    }
+
+    /// Made-up data without zero bytes or line ends, with `inside` in the middle.
+    fn around(inside: &[u8]) -> Vec<u8> {
+        let noise = |n: usize| (0..n).map(|i| 0x80 + (i * 37 % 120) as u8);
+        let mut data = b"MZ\0\0".to_vec();
+        data.extend(noise(3000));
+        data.extend_from_slice(inside);
+        data.extend(noise(3001));
+        data
+    }
+
+    #[test]
+    fn utf16_text_in_binary_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let wide = |s: &str| -> Vec<u8> { s.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+        let text = [b"\0\0".to_vec(), wide("The river file"), b"\0\0".to_vec()].concat();
+        std::fs::write(dir.path().join("a.dll"), around(&text)).unwrap();
+        std::fs::write(dir.path().join("b.dll"), around(b"\0The river file\0")).unwrap();
+        std::fs::write(dir.path().join("c.dll"), around(b"\0nothing\0")).unwrap();
+        let find = |text: &str, ty: ExprType, whole: bool| {
+            run(dir.path(), |c, o| {
+                c.content = text.into();
+                c.content_type = ty;
+                o.whole_file = whole;
+            })
+        };
+        for (text, ty) in [
+            ("river AND file", ExprType::Boolean),
+            ("river file", ExprType::Plain),
+            ("river", ExprType::WholeWord),
+            ("r.v.r\\s", ExprType::Regex),
+            ("river\\s+file", ExprType::MultiLineRegex),
+        ] {
+            for whole in [false, true] {
+                let hits = find(text, ty, whole);
+                let mut names: Vec<&str> = hits.iter().map(|h| h.name.as_str()).collect();
+                names.sort_unstable();
+                assert_eq!(names, ["a.dll", "b.dll"], "{text}");
+                for h in &hits {
+                    assert_eq!(h.hit_count, if text.contains("AND") { 2 } else { 1 });
+                    assert_eq!(h.lines[0].text, "The river file", "{text}");
+                    assert_eq!(h.encoding.as_deref(), Some("binary"));
+                    // After the letters that begin the file, the other data, and two zeros or one;
+                    // the word is after "The ".
+                    let (start, wide) = if h.name == "a.dll" {
+                        (0xBBE, 2)
+                    } else {
+                        (0xBBD, 1)
+                    };
+                    assert_eq!(h.place(&h.lines[0]), format!("0x{:X}", start + 4 * wide));
+                }
+            }
+        }
+        assert_eq!(find("NOT river", ExprType::Boolean, true).len(), 1);
+    }
+
+    #[test]
+    fn exact_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        std::fs::write(p.join("a.bin"), around(&[0x80, 0x81, 0x92, 0x9F])).unwrap();
+        std::fs::write(p.join("b.txt"), "plain \u{1}").unwrap();
+        let find = |text: &str, skip: bool| {
+            run(p, |c, o| {
+                c.content = text.into();
+                c.content_type = ExprType::HexBytes;
+                o.exclude_binary = skip;
+            })
+        };
+        let hits = find("80 81 92 9f", false);
+        assert_eq!(hits.len(), 1);
+        assert_eq!((hits[0].name.as_str(), hits[0].hit_count), ("a.bin", 1));
+        assert_eq!(hits[0].lines[0].number, 3004 / 16 * 16);
+        assert_eq!(hits[0].place(&hits[0].lines[0]), "0xBB0");
+        assert_eq!(find("70 6C ?? 69", false)[0].name, "b.txt");
+        assert!(find("80 81 92 9f", true).is_empty());
+        assert_eq!(find("70 6C ?? 69", true).len(), 1);
+    }
+
+    #[test]
+    fn binary_files_in_the_viewer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.dll");
+        std::fs::write(&path, around(b"\0The river file\0")).unwrap();
+        let shown = |text: &str, ty: ExprType| {
+            let criteria = SearchCriteria {
+                content: text.into(),
+                content_type: ty,
+                ..SearchCriteria::default()
+            };
+            let h = Highlighter::new(&criteria, &SearchOptions::default()).unwrap();
+            crate::view(
+                &path,
+                None,
+                &crate::DocumentOptions::default(),
+                &crate::ContainerOptions::default(),
+                Some(&h),
+            )
+            .unwrap()
+        };
+        for (text, ty, line, marked) in [
+            (
+                "river",
+                ExprType::Boolean,
+                "0000000BBD  The river file",
+                "river",
+            ),
+            ("MZ", ExprType::Boolean, "0000000000  MZ", "MZ"),
+            (
+                "4D 5A",
+                ExprType::HexBytes,
+                "0000000000  4D 5A 00 00 80",
+                "4D 5A",
+            ),
+        ] {
+            let v = shown(text, ty);
+            assert_eq!(v.marks.len(), 1);
+            let m = &v.marks[0];
+            let got = v.text.lines().nth(m.number as usize - 1).unwrap();
+            assert!(got.starts_with(line), "{got}");
+            assert_eq!(&got[m.spans[0].0..m.spans[0].1], marked);
+        }
     }
 
     #[test]

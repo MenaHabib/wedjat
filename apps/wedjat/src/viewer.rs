@@ -151,12 +151,10 @@ impl Viewer {
                     crate::format::size(size)
                 ));
             }
-            let (text, encoding) = match source {
-                Some(src) => wedjat_core::read_virtual_document(src, docs, containers)?,
-                None => wedjat_core::read_document(&path, docs)?,
-            };
+            let view = wedjat_core::view(&path, source, docs, containers, highlighter)?;
+            let (text, encoding) = (view.text, view.how);
             let primary = highlighter
-                .map(|h| by_line(h.lines(&text), h))
+                .map(|h| by_line(view.marks, h))
                 .unwrap_or_default();
             let lines = split_lines(&text);
             let name = path

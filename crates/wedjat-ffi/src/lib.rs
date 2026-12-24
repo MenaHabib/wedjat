@@ -79,6 +79,7 @@ pub(crate) fn hit_json(h: &FileHit) -> Value {
         "matching_lines": h.matched_lines,
         "lines": h.lines.iter().map(|l| json!({
             "number": l.number,
+            "place": h.place(l),
             "text": l.text,
             "spans": l.spans.iter().map(|(s, e)| json!([s, e])).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
