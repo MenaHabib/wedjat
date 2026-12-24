@@ -9,6 +9,7 @@ computer, sends nothing anywhere, and is free and open source.
 - **Search inside documents:** Office, OpenDocument, PDF, RTF, EPUB and more, without opening them.
 - **Search mail and archives:** Outlook PST, OST and MSG files, EML, MBOX, ZIP, 7z and TAR, with attachments.
 - **Search scans and pictures** with text recognition (OCR), in English, Arabic and many other languages.
+- **Search programs, databases and raw images** of disks and memory for text or exact bytes, with their places.
 - **Ask precisely:** wildcards, regular expressions, AND, OR and NOT, words near each other, dates and sizes.
 - **See the matches:** marked lines, whole files, and PDF pages as they really look.
 - **Fast without an index,** and faster still with one, for folders that you search often.
@@ -139,7 +140,7 @@ sha256sum --check --ignore-missing SHA256SUMS
 On Windows, instead of the last command, compare the checksum of your download with its line in `SHA256SUMS`:
 
 ```powershell
-Get-FileHash wedjat-1.0.0-beta.1-windows-x64-setup.exe
+Get-FileHash wedjat-*-setup.exe
 ```
 
 ## License

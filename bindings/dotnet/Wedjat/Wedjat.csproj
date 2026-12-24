@@ -6,7 +6,7 @@
     <LangVersion>latest</LangVersion>
     <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
     <PackageId>Wedjat</PackageId>
-    <Version>1.0.0-beta.1</Version>
+    <Version>1.0.0-beta.2</Version>
     <Authors>Mena Nabil Habib</Authors>
     <Description>.NET wrapper for the Wedjat file and content search library.</Description>
     <PackageLicenseExpression>AGPL-3.0-only</PackageLicenseExpression>

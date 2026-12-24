@@ -1,13 +1,28 @@
 # Changes
 
-## 1.0.0-beta.2 (not released yet)
+## 1.0.0-beta.2
 
-- **Binary files:** text in UTF-16, which Windows programs use for much of their text, is now found in binary files as
-  well. Before, only text in plain characters was found.
-- **Exact bytes:** the new type "Hex bytes" beside the text field finds bytes such as `DE AD ?? EF` in any file
-  (`--text-type hex` in the console).
+This version searches binary files thoroughly: programs, databases, and raw disk and memory images. Please report what
+goes wrong in the [issues](https://github.com/MenaHabib/wedjat/issues).
+
+- **More text in binary files:** text in UTF-16, which Windows programs use for much of their text, and Arabic, Chinese
+  and other text in UTF-8 are now found there. Before, only text in plain Latin letters was found.
+- **Exact bytes:** the new type "Hex bytes" beside the text field finds bytes such as `DE AD ?? EF` in any file, where
+  `??` is any byte (`--text-type hex` in the console).
 - **Places:** matches in binary files are shown with their place in the file, such as `0x1F0`, and with the readable text
-  around them, in place of line numbers and unreadable characters. This also helps with raw disk and memory images.
+  around them, in place of line numbers and unreadable characters.
+- **Viewer:** it shows the readable text of a binary file, or a listing of its bytes, with their places.
+- "Skip binary files" is now under More options → Binary files.
+
+What to know about this version:
+
+- It was tested automatically on Windows and Linux, but only little by hand on real Windows computers.
+- Searching many programs for text takes longer than before, because more is searched.
+- Text that is compressed or encrypted inside a file is not found, except in archives and documents that Wedjat reads.
+- Network drives, phones and Windows on ARM have not been tried.
+- There is no version for macOS yet.
+
+The [user guide](https://github.com/MenaHabib/wedjat/blob/main/docs/GUIDE.md) explains how to use Wedjat.
 
 ## 1.0.0-beta.1
 
