@@ -1,0 +1,106 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Mena Nabil Habib
+#
+# Tries an installer on a real Windows computer: installs a released version, uses it, updates it
+# with a newer installer while it runs, and uninstalls it. For test machines only: it changes the
+# user's installed Wedjat.
+#
+#   packaging/windows/try.ps1 -Old old-setup.exe -New new-setup.exe -Version 1.0.0 -Pictures FOLDER
+param(
+  [Parameter(Mandatory)] [string] $Old,
+  [Parameter(Mandatory)] [string] $New,
+  [Parameter(Mandatory)] [string] $Version,
+  [Parameter(Mandatory)] [string] $Pictures
+)
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$failed = 0
+$app = Join-Path $env:LOCALAPPDATA 'Programs\Wedjat'
+$cli = Join-Path $app 'wedjat-cli.exe'
+New-Item -ItemType Directory -Force $Pictures | Out-Null
+
+function Check([string] $what, [scriptblock] $test) {
+  try { $answer = & $test } catch { $answer = "error: $_" }
+  if ($answer -eq $true) { Write-Host "ok      $what" }
+  else { Write-Host "FAILED  $what ($answer)"; $script:failed++ }
+}
+function Search { (& $cli @args 2>&1 | Out-String) }
+function Picture([string] $name) {
+  Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+  $size = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+  $picture = New-Object System.Drawing.Bitmap $size.Width, $size.Height
+  $canvas = [System.Drawing.Graphics]::FromImage($picture)
+  $canvas.CopyFromScreen(0, 0, 0, 0, $picture.Size)
+  $picture.Save((Join-Path $Pictures "$name.png"))
+}
+function Window { Get-Process wedjat -ErrorAction SilentlyContinue | Where-Object MainWindowHandle -ne 0 }
+function Wait-For([int] $seconds, [scriptblock] $test) {
+  foreach ($i in 1..($seconds * 2)) { if (& $test) { return $true }; Start-Sleep -Milliseconds 500 }
+  $false
+}
+
+# Files to find. The long path has more than 260 characters.
+$base = Join-Path $env:TEMP 'wedjat-try'
+Remove-Item "\\?\$base" -Recurse -Force -ErrorAction SilentlyContinue
+New-Item -ItemType Directory $base | Out-Null
+Set-Content "$base\plain.txt" 'a needle here'
+[IO.File]::WriteAllText("$base\عربي.txt", 'مرحبا needle')
+[IO.File]::WriteAllBytes("$base\program.bin", [byte[]](0, 1, 2, 255) + [Text.Encoding]::Unicode.GetBytes('needle') + [byte[]](0, 0, 128, 129))
+$deep = $base
+foreach ($i in 1..12) { $deep = Join-Path $deep ('folder-with-a-long-name-' + $i) }
+[IO.Directory]::CreateDirectory("\\?\$deep") | Out-Null
+[IO.File]::WriteAllText("\\?\$deep\deep.txt", 'a needle far down')
+Set-Content "$base\hidden.txt" 'a needle, hidden'
+(Get-Item "$base\hidden.txt").Attributes = 'Hidden,Archive'
+
+Write-Host '--- the released version'
+Start-Process $Old '/S' -Wait
+Check 'installed' { (Search --version) -match '^Wedjat \d' }
+Write-Host ('        ' + (Search --version).Trim())
+Check 'finds text, also UTF-16 and Arabic file names' {
+  $found = Search --text needle $base
+  $found.Contains('plain.txt') -and $found.Contains('program.bin') -and $found.Contains('عربي.txt')
+}
+Check "finds files with paths of $("$deep\deep.txt".Length) characters" { (Search --text needle $base).Contains('deep.txt') }
+Check 'finds files by a long path given as the folder' { (Search --text needle $deep).Contains('deep.txt') }
+Check 'finds bytes' { (Search --text-type hex --text '80 81' "$base\program.bin").Contains('program.bin') }
+Check 'copies hidden files with their attributes' {
+  $to = "$base-copy"; Remove-Item $to -Recurse -Force -ErrorAction SilentlyContinue
+  Search --name hidden.txt --copy-to $to --keep-attributes $base | Out-Null
+  $copy = Get-ChildItem $to -Recurse -Force -Filter hidden.txt
+  "$($copy.Attributes)".Contains('Hidden')
+}
+Check 'searches a network folder' {
+  $share = "\\localhost\$($base.Substring(0, 1))`$$($base.Substring(2))"
+  (Search --text needle $share).Contains('plain.txt')
+}
+Check 'recognises text with the Tesseract that came along' { (Search --list-ocr-langs).Contains('ara') }
+Check 'is in the Explorer menu' { Test-Path 'HKCU:\Software\Classes\Directory\shell\Wedjat' }
+
+Start-Process (Join-Path $app 'wedjat.exe') "--text needle --start `"$base`""
+Check 'opens its window' { Wait-For 30 { Window } }
+Start-Sleep 6
+Picture 'old'
+
+Write-Host '--- the update, while Wedjat runs'
+$installer = Start-Process $New '/S', '/UPDATE' -PassThru
+Start-Sleep 4
+Check 'waits until Wedjat is closed' { -not $installer.HasExited }
+Get-Process wedjat | ForEach-Object { $_.CloseMainWindow() | Out-Null }
+Check 'closes when asked to' { Wait-For 15 { -not (Get-Process wedjat -ErrorAction SilentlyContinue) -or $installer.HasExited } }
+Check 'the installer ends' { $installer.WaitForExit(120000) }
+Check "is version $Version now" { (Search --version).Trim() -eq "Wedjat $Version" }
+Check 'Wedjat is open again' { Wait-For 30 { Window } }
+Start-Sleep 6
+Picture 'new'
+Check 'still finds text' { (Search --text needle $base).Contains('deep.txt') }
+
+Write-Host '--- the end'
+Get-Process wedjat -ErrorAction SilentlyContinue | Stop-Process -Force
+Start-Sleep 2
+Start-Process (Join-Path $app 'uninstall.exe') '/S' -Wait
+Check 'leaves no programs behind' { Wait-For 30 { -not (Test-Path (Join-Path $app 'wedjat.exe')) } }
+Check 'leaves no menu entry behind' { -not (Test-Path 'HKCU:\Software\Classes\Directory\shell\Wedjat') }
+Remove-Item "\\?\$base", "$base-copy" -Recurse -Force -ErrorAction SilentlyContinue
+if ($failed) { Write-Host "::error::$failed check(s) failed"; exit 1 }
+Write-Host 'everything works'

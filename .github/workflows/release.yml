@@ -207,10 +207,47 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  try:
+    name: Try on Windows (${{ matrix.arch }})
+    needs: installer
+    if: ${{ !cancelled() && needs.installer.result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, os: windows-latest }
+          - { arch: arm64, os: windows-11-arm }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: dist-installers
+          path: new
+      - name: Install the released version, update it, use it, uninstall it
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          gh release download --repo $env:GITHUB_REPOSITORY --pattern "*-windows-$env:ARCH-setup.exe" --dir old
+          $old = (Get-Item "old/*-setup.exe").FullName
+          $new = (Get-Item "new/*-windows-$env:ARCH-setup.exe").FullName
+          packaging/windows/try.ps1 -Old $old -New $new -Version $env:RELEASE_TAG.Substring(1) -Pictures pictures
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: ${{ !cancelled() }}
+        with:
+          name: pictures-${{ matrix.arch }}
+          path: pictures/*
+          if-no-files-found: warn
+          retention-days: 7
+
   publish:
     name: Sign and prepare the release
-    needs: [build, installer]
-    if: ${{ !cancelled() && inputs.publish && needs.build.result == 'success' && needs.installer.result == 'success' }}
+    needs: [build, installer, try]
+    if: ${{ !cancelled() && inputs.publish && needs.build.result == 'success' && needs.installer.result == 'success' && needs.try.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
