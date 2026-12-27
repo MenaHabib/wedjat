@@ -45,8 +45,8 @@ apps/
 ## Milestones
 
 A tick means that the milestone's main work is built. What is still open is named with it, and unticked in
-[FEATURES.md](FEATURES.md). So far everything was tried on Linux, and the Windows programs with Wine; an early
-trial version also ran on a real Windows PC. The automatic tests pass on Windows, macOS and Linux.
+[FEATURES.md](FEATURES.md). Everything was tried on Linux, and the Windows programs with Wine and on real Windows. The
+automatic tests pass on Windows and Linux.
 
 - [x] **M0 Foundation:** licensing (AGPL, trademarks), contribution and security policies, CI on
   Windows/macOS/Linux (for every change; macOS by hand), dependency license gate, signed release
@@ -73,22 +73,24 @@ trial version also ran on a real Windows PC. The automatic tests pass on Windows
   portable mode, C ABI + C# wrapper, converter plug-ins, Windows portable-device (MTP) search.
   Still open: trying MTP with a real device, and the Finder integration on a Mac.
 - [x] **Review:** data loss, security, wrong results and window freezes found in a review of M1–M9, corrected.
-- [ ] **M10 Release 1.0**
+- [x] **M10 Release 1.0** (Windows and Linux)
   - [x] One full run of the automatic tests on Windows, macOS and Linux (2026-12-22)
-  - [ ] Trying the app and its installer on real Windows and on a Mac
-  - [ ] Decisions about what is still open in [FEATURES.md](FEATURES.md): build it or leave it for later
+  - [x] Trying the installer, an update, searches, network folders and long paths on real Windows. The release workflow
+    does this for every release (`packaging/windows/try.ps1`), before the draft is made
+  - [x] What is still open in [FEATURES.md](FEATURES.md) is left for later versions
   - [x] Installers and packages (`packaging/`), with the licences of all libraries
   - [x] Trial of the release workflow for Windows and Linux, Intel/AMD and ARM (2026-12-22, nothing published)
   - [x] The first beta, 1.0.0-beta.1, for Windows and Linux (2026-12-23). For the next version: set it with
     `packaging/version.py`, write its part in `CHANGELOG.md`, run the release workflow with "publish", read the draft
     and publish it
-  - [ ] macOS, put off for now: the disk images have never been built. The release workflow has a switch for it
   - [x] [User guide](GUIDE.md)
   - [x] **Icon: the Eye of Horus in pixel art,** drawn by hand in three sizes (`apps/wedjat/src/icon.rs`) and only
     ever enlarged in whole steps. In the app the eye stands alone in the accent colour; the application icon is gold on
     a night-blue tile (Windows programs, Linux menus, macOS); the running app's window has a gold tile. After a change
     of the drawings, `cargo run -p wedjat --example icon_files` writes the files in `assets/icon` again.
-- [ ] **After 1.0:** Python bindings; more UI languages.
+- [ ] **After 1.0:** macOS (the disk images have never been built, and nothing was tried on a Mac; the release workflow has
+  a switch for it); trying phones, shared indexes on a network and Windows on ARM; previews of Word and Excel files as
+  they look; Python bindings; more UI languages.
 
 ## Verification approach
 

@@ -20,6 +20,12 @@ targets = [
 [advisories]
 version = 2
 yanked = "deny"
+ignore = [
+    # The support for screen readers on Linux still needs zbus 5, for which there is no correction.
+    # Another program of the same user could cut Wedjat off from the screen reader, and no more.
+    # Notifications use a corrected version. Remove this when accesskit_unix has moved on.
+    { id = "RUSTSEC-2026-0724", reason = "no corrected zbus 5; only affects the screen reader connection" },
+]
 
 [licenses]
 version = 2

@@ -1,5 +1,29 @@
 # Changes
 
+## 1.0.0
+
+The first stable version of Wedjat, for Windows and Linux. It finds files by name and by what is inside them: documents,
+mail, archives, pictures with text, programs and raw data.
+
+Changes since 1.0.0-beta.3:
+
+- **Regular expressions:** `^` and `$` now stand for the start and end of each line. Before, they only worked at the start
+  and end of the whole file, so that such searches missed matches.
+- **Memory:** searches that match nearly everything in a large file no longer use up the computer's memory.
+- **Long lists of words** (`--text-lists` in the console) are much faster: a list of 20,000 words takes seconds.
+- Searches over several lines no longer fail on some matches at the end of a line, and `$` works with Windows line ends.
+
+What to know about this version:
+
+- On Windows it was tried on test computers: installing, updating, searching, network folders, long paths. If something
+  goes wrong on yours, please report it in the [issues](https://github.com/MenaHabib/wedjat/issues).
+- Searching phones is experimental, and Windows on ARM is little tested.
+- On Linux, and on Windows without installing, Wedjat opens the download page for new versions.
+- Dragging files out of the window works on Windows only. On Linux, copy them instead.
+- There is no version for macOS yet.
+
+The [user guide](https://github.com/MenaHabib/wedjat/blob/main/docs/GUIDE.md) explains how to use Wedjat.
+
 ## 1.0.0-beta.3
 
 Please report what goes wrong in the [issues](https://github.com/MenaHabib/wedjat/issues).

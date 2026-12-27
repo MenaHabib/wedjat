@@ -19,8 +19,8 @@ computer, sends nothing about you, your files or your searches anywhere, and is 
 Wedjat is written in Rust. It is named after the wedjat, the ancient Egyptian Eye of Horus, whose name means "the whole
 one".
 
-> **Status: beta.** All features planned for version 1.0 work, apart from a few listed in
-> [docs/ROADMAP.md](docs/ROADMAP.md). Windows and Linux come first; macOS follows.
+> For Windows 10 and 11, and for Linux. What is planned next, such as macOS, is in
+> [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Download
 

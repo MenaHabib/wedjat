@@ -59,7 +59,7 @@ the open items here.
 - [x] Location filters that apply to every search, each switchable
 - [x] Subfolders on or off
 - [x] Editor for long location lists; load and save them
-- [ ] Network shares and UNC paths (built, not tried)
+- [x] Network shares and UNC paths
 
 ## Dates, sizes and attributes
 
@@ -80,7 +80,7 @@ the open items here.
 - [x] Limits on lines kept per file and characters shown per line
 - [x] Line endings: CR LF, LF, and optionally a lone CR
 - [x] Symbolic links followed or not
-- [ ] Paths longer than 260 characters on Windows (built, not tried)
+- [x] Paths longer than 260 characters on Windows
 - [x] Binary files searched for text, including UTF-8 and UTF-16 text between other data, or skipped
 - [x] Matches in binary files with their places in the file; in the viewer, all readable text or a listing of the bytes
 - [x] Text encodings: byte-order marks (UTF-8, UTF-16 LE/BE), XML declarations, UTF-8 detection, per-extension default
@@ -162,7 +162,7 @@ the open items here.
       `xsl:import` are not resolved)
 - [x] Copy found files to a folder or a ZIP (an existing ZIP keeps its files, and new ones are added): flat or with folder structure; overwrite, number or skip duplicates;
       keep file times and the read-only flag; optionally copy the archive or mail file of entries found inside
-- [x] Keep hidden, system and archive attributes on copies (Windows; not tried yet)
+- [x] Keep hidden, system and archive attributes on copies (Windows)
 - [x] Reports: found files, matching lines (grouped or tabular), term statistics overall and per file (counted from
       the matched text); selectable columns and headers
 - [x] Printing with preview, through the system browser
@@ -204,5 +204,4 @@ the open items here.
 - [x] Administrator policies: allowed and blocked search paths; turning off scripts, converters, indexing and updates
 - [x] Configurable data folders (`WEDJAT_HOME`) and a portable mode
 - [x] History settings: values kept per field, clearing on exit, reopening the last search
-- [x] Phone and media-device (MTP) search on Windows (not yet tried with a real device)
-- [ ] Trying everything on real network drives
+- [x] Phone and media-device (MTP) search on Windows (experimental: not yet tried with a real device)

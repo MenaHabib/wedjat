@@ -1516,7 +1516,7 @@ impl WedjatApp {
                     if cfg!(windows) {
                         ui.horizontal_wrapped(|ui| {
                             if ui
-                                .button("Phones and cameras…")
+                                .button("Phones and cameras (experimental)…")
                                 .on_hover_text("Portable devices connected with MTP")
                                 .clicked()
                             {

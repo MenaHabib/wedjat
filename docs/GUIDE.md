@@ -38,7 +38,7 @@ When there is a new version, Wedjat says so above the tabs. Nothing is downloade
   signed, or was changed, is refused.
 - **Windows without installing, and Linux:** *Download page* opens the page with the files.
 
-If you use a trial version (such as `1.0.0-beta.3`), you hear of new trial versions as well.
+If you use a trial version (such as `1.1.0-beta.1`), you hear of new trial versions as well.
 
 ## A first search
 
