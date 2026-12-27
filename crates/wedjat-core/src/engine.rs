@@ -1810,10 +1810,15 @@ impl Worker<'_> {
             }
             let end = if last {
                 held.len()
+            } else if binary && held.len() >= PIECE && !held.iter().any(|b| is_end(*b)) {
+                // Between two texts, so that no word is cut in two.
+                match held.windows(2).rposition(|w| w == [0, 0]) {
+                    Some(i) => i + 2,
+                    None if held.len() > LONGEST_LINE => held.len(),
+                    None => 0,
+                }
             } else if held.len() > LONGEST_LINE {
-                // In a binary file between two texts, so that no word is cut in two.
-                let zeros = binary.then(|| held.windows(2).rposition(|w| w == [0, 0]));
-                zeros.flatten().map_or(held.len(), |i| i + 2)
+                held.len()
             } else {
                 match held.iter().rposition(|b| is_end(*b)) {
                     // A carriage return at the very end may belong to a line feed to come.

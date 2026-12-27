@@ -23,6 +23,55 @@ pub fn take_limit_hit() -> bool {
     LIMIT_HIT.with(|c| c.replace(false))
 }
 
+/// The places of `^`, `$`, `\A`, `\z` and `\Z` in a regular expression, where they stand for the
+/// start or end of a text.
+fn anchors(pattern: &str) -> Vec<usize> {
+    let mut found = Vec::new();
+    let mut set = false;
+    let mut chars = pattern.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '\\' => {
+                if let Some((_, next)) = chars.next()
+                    && !set
+                    && matches!(next, 'A' | 'z' | 'Z')
+                {
+                    found.push(i);
+                }
+            }
+            '[' if !set => {
+                set = true;
+                // `^` turns the set round, and `]` in the first place is part of it.
+                chars.next_if(|c| c.1 == '^');
+                chars.next_if(|c| c.1 == ']');
+            }
+            ']' => set = false,
+            '^' | '$' if !set => found.push(i),
+            _ => {}
+        }
+    }
+    found
+}
+
+/// Whether a regular expression asks for the start or end of a line.
+pub(crate) fn has_anchors(pattern: &str) -> bool {
+    !anchors(pattern).is_empty()
+}
+
+/// Lets `$` match in front of CR LF, too.
+fn replace_ends(pattern: &str) -> String {
+    let mut out = String::new();
+    let mut from = 0;
+    for at in anchors(pattern) {
+        if pattern[at..].starts_with('$') {
+            out.push_str(&pattern[from..at]);
+            out.push_str(r"(?=\r?$)");
+            from = at + 1;
+        }
+    }
+    out + &pattern[from..]
+}
+
 #[derive(Debug, Clone)]
 pub(crate) enum Re {
     Std(regex::Regex),
@@ -40,13 +89,20 @@ impl Re {
         if case_insensitive {
             flags.push('i');
         }
+        let mut written = pattern.to_string();
         if multi_line {
             flags.push('m');
+            // Lines may end with CR LF, and `$` is in front of both.
+            if perl {
+                written = replace_ends(pattern);
+            } else {
+                flags.push('R');
+            }
         }
         let full = if flags.is_empty() {
-            pattern.to_string()
+            written
         } else {
-            format!("(?{flags}){pattern}")
+            format!("(?{flags}){written}")
         };
         if perl {
             fancy_regex::Regex::new(&full)
@@ -69,13 +125,13 @@ impl Re {
         }
     }
 
-    /// Appends every non-empty match as `(start, end)` byte offsets, shifted by `offset`.
-    pub(crate) fn find_into(&self, text: &str, offset: usize, out: &mut Vec<(usize, usize)>) {
+    /// Calls `found` with the place of every non-empty match, until it returns `false`.
+    pub(crate) fn for_each(&self, text: &str, found: &mut dyn FnMut(usize, usize) -> bool) {
         match self {
             Re::Std(r) => {
                 for m in r.find_iter(text) {
-                    if m.end() > m.start() {
-                        out.push((m.start() + offset, m.end() + offset));
+                    if m.end() > m.start() && !found(m.start(), m.end()) {
+                        return;
                     }
                 }
             }
@@ -84,10 +140,10 @@ impl Re {
                     // The engine gives up on expressions that need too many steps.
                     let Ok(m) = m else {
                         note_limit();
-                        break;
+                        return;
                     };
-                    if m.end() > m.start() {
-                        out.push((m.start() + offset, m.end() + offset));
+                    if m.end() > m.start() && !found(m.start(), m.end()) {
+                        return;
                     }
                 }
             }

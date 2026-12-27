@@ -622,19 +622,31 @@ fn ends_text(c: char) -> bool {
         ) && !c.is_alphabetic()
 }
 
-/// The readable passages around the matches `spans` in a line of a binary file: where each is,
-/// and the matches in it.
-pub(crate) fn passages(body: &str, spans: &[(usize, usize)], max: Option<usize>) -> Vec<Passage> {
+/// Where something starts and ends.
+type Place = (usize, usize);
+
+/// Gets the place of a passage and the matches in it.
+pub(crate) type AddPassage<'a> = dyn FnMut(Place, &[Place]) + 'a;
+
+/// Calls `add` with each readable passage around the matches `spans` in a line of a binary file:
+/// where it is, and the matches in it (the last of them may reach beyond the passage).
+pub(crate) fn passages(
+    body: &str,
+    spans: &[(usize, usize)],
+    max: Option<usize>,
+    add: &mut AddPassage<'_>,
+) {
     /// Characters shown on each side of a match.
     const AROUND: usize = 160;
     let max = max.filter(|m| *m > 0).unwrap_or(usize::MAX).max(8);
     if spans.is_empty() {
         // Found for what it does not hold.
-        let end = floor_boundary(body, max.min(AROUND));
-        return vec![((0, end), Vec::new())];
+        add((0, floor_boundary(body, max.min(AROUND))), &[]);
+        return;
     }
-    let mut out: Vec<Passage> = Vec::new();
-    for &(s, e) in spans {
+    // The passage that is still growing, and its first match.
+    let mut open: Option<(usize, usize, usize)> = None;
+    for (n, &(s, e)) in spans.iter().enumerate() {
         let e = floor_boundary(body, e.min(s.saturating_add(max))).max(s);
         let to = body[e..]
             .char_indices()
@@ -642,31 +654,28 @@ pub(crate) fn passages(body: &str, spans: &[(usize, usize)], max: Option<usize>)
             .take_while(|(_, c)| !ends_text(*c))
             .last()
             .map_or(e, |(i, c)| e + i + c.len_utf8());
-        if let Some(((from, end), places)) = out.last_mut()
-            && s < *end
-            && to - *from <= max
-        {
-            *end = to.max(*end);
-            places.push((s, e));
-            continue;
+        let mut from = None;
+        if let Some((start, end, first)) = &mut open {
+            if s < *end && to - *start <= max {
+                *end = to.max(*end);
+                continue;
+            }
+            add((*start, *end), &spans[*first..n]);
+            from = Some(*end);
         }
-        let from = body[..s]
+        let start = body[..s]
             .char_indices()
             .rev()
             .take(AROUND)
             .take_while(|(_, c)| !ends_text(*c))
             .last()
             .map_or(s, |(i, _)| i);
-        let from = out
-            .last()
-            .map_or(from, |((_, end), _)| from.max(*end).min(s));
-        out.push(((from, to), vec![(s, e)]));
+        open = Some((from.map_or(start, |f| start.max(f).min(s)), to, n));
     }
-    out
+    if let Some((start, end, first)) = open {
+        add((start, end), &spans[first..]);
+    }
 }
-
-/// The place of a passage, and the places of the matches in it.
-pub(crate) type Passage = ((usize, usize), Vec<(usize, usize)>);
 
 /// A passage for display. Data in it that is no text is shown as dots, of the same length in
 /// bytes, so that the matches stay where they are.

@@ -147,19 +147,23 @@ pub struct TextMatch {
 #[derive(Debug, Clone)]
 enum TermMatcher {
     Re(Re),
+    /// Asks for the start or end of a line, so each line is looked at on its own.
+    ByLine(Re),
     Fuzzy(FuzzyTerm),
 }
 
 impl TermMatcher {
-    fn find_into(&self, text: &str, offset: usize, out: &mut Vec<(usize, usize)>) {
+    /// Calls `found` with the place of every hit in `text`, until it returns `false`.
+    fn for_each(&self, text: &str, found: &mut dyn FnMut(usize, usize) -> bool) {
         match self {
-            TermMatcher::Re(re) => re.find_into(text, offset, out),
+            TermMatcher::Re(re) | TermMatcher::ByLine(re) => re.for_each(text, found),
             TermMatcher::Fuzzy(f) => {
-                let start = out.len();
-                f.find_into(text, out);
-                for span in &mut out[start..] {
-                    span.0 += offset;
-                    span.1 += offset;
+                let mut spans = Vec::new();
+                f.find_into(text, &mut spans);
+                for (s, e) in spans {
+                    if !found(s, e) {
+                        return;
+                    }
                 }
             }
         }
@@ -174,7 +178,10 @@ struct BoolMatcher {
     without_terms: bool,
     whole_text: bool,
     near_distance: usize,
-    prefilter: Option<Re>,
+    /// Together these find any of the terms (empty: not possible).
+    prefilter: Vec<Re>,
+    /// `prefilter` finds a term in every line that has one.
+    exact_prefilter: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -242,6 +249,7 @@ impl TextMatcher {
         let ci = !opts.case_sensitive;
         let mut terms = Vec::with_capacity(expr.terms.len());
         let mut sources = Vec::with_capacity(expr.terms.len());
+        let mut any_raw = false;
         for term in &expr.terms {
             match term_source(term, ty, opts) {
                 TermSource::Fuzzy => terms.push(TermMatcher::Fuzzy(FuzzyTerm::new(
@@ -253,8 +261,13 @@ impl TextMatcher {
                     // User-written regexes honour the chosen dialect; generated ones are always
                     // classic (faster, and they contain no Perl-only syntax).
                     let re = Re::new(&pattern, ci, raw && perl, false)?;
-                    sources.push(pattern);
-                    terms.push(TermMatcher::Re(re));
+                    any_raw |= raw;
+                    if raw && crate::re::has_anchors(&pattern) {
+                        terms.push(TermMatcher::ByLine(re));
+                    } else {
+                        sources.push(pattern);
+                        terms.push(TermMatcher::Re(re));
+                    }
                 }
             }
         }
@@ -262,15 +275,19 @@ impl TextMatcher {
         let all_std = terms
             .iter()
             .all(|t| matches!(t, TermMatcher::Re(re) if re.is_std()));
-        let prefilter = if !without_terms && all_std && !sources.is_empty() {
-            let alternation = sources
-                .iter()
-                .map(|s| format!("(?:{s})"))
-                .collect::<Vec<_>>()
-                .join("|");
-            Re::new(&alternation, ci, false, false).ok()
+        // Long lists of words are too much for one expression.
+        const TERMS_IN_ONE: usize = 2000;
+        let prefilter: Vec<Re> = if !without_terms && all_std && !sources.is_empty() {
+            sources
+                .chunks(TERMS_IN_ONE)
+                .map(|some| {
+                    let any: Vec<String> = some.iter().map(|s| format!("(?:{s})")).collect();
+                    Re::new(&any.join("|"), ci, false, false)
+                })
+                .collect::<Result<_, _>>()
+                .unwrap_or_default()
         } else {
-            None
+            Vec::new()
         };
         let mut rare = crate::binary::RareLetters::default();
         expr.terms.iter().for_each(|t| rare.add(&t.text));
@@ -281,6 +298,7 @@ impl TextMatcher {
                 without_terms,
                 whole_text: opts.whole_text,
                 near_distance: opts.near_distance,
+                exact_prefilter: !any_raw && !prefilter.is_empty(),
                 prefilter,
                 terms,
                 expr,
@@ -318,14 +336,16 @@ impl TextMatcher {
             return None;
         };
         let mut index = 0;
-        let mut found = Vec::new();
         for (i, term) in b.terms.iter().enumerate() {
             if !b.positive.get(i).copied().unwrap_or(false) {
                 continue;
             }
-            found.clear();
-            term.find_into(line, 0, &mut found);
-            if found.contains(&span) {
+            let mut found = false;
+            term.for_each(line, &mut |s, e| {
+                found = (s, e) == span;
+                !found && s <= span.0
+            });
+            if found {
                 return Some(index);
             }
             index += 1;
@@ -338,6 +358,7 @@ impl TextMatcher {
     pub fn marks(&self, text: &str) -> Vec<LineHit> {
         let cfg = LineConfig {
             max_lines: usize::MAX,
+            max_line_chars: None,
             ..LineConfig::default()
         };
         let Kind::Bool(b) = &self.kind else {
@@ -356,7 +377,7 @@ impl TextMatcher {
             .into_iter()
             .map(|(line, mut spans)| {
                 spans.sort_unstable();
-                build_line(text, &lines, line, line, merge_spans(spans), &cfg)
+                build_line(text, 0, &lines, (line, line), merge_spans(spans), &cfg)
             })
             .collect()
     }
@@ -449,6 +470,8 @@ struct Occ {
 struct Lines {
     starts: Vec<usize>,
     ends: Vec<usize>,
+    /// The size of the text.
+    size: usize,
 }
 
 impl Lines {
@@ -487,7 +510,11 @@ impl Lines {
             starts.push(0);
             ends.push(0);
         }
-        Lines { starts, ends }
+        Lines {
+            starts,
+            ends,
+            size: bytes.len(),
+        }
     }
 
     fn len(&self) -> usize {
@@ -504,27 +531,34 @@ impl Lines {
 }
 
 fn collect_occurrences(term: &TermMatcher, text: &str, lines: &Lines) -> Vec<Occ> {
-    let mut raw = Vec::new();
-    let earlier = crate::re::take_limit_hit();
-    term.find_into(text, 0, &mut raw);
-    let mut occs = Vec::with_capacity(raw.len());
-    if crate::re::take_limit_hit() {
-        // Too many steps over the whole text: go line by line, so that only the lines that are
-        // really too much for the expression are missed (and reported).
-        let mut spans = Vec::new();
-        for line in 0..lines.len() {
-            spans.clear();
-            term.find_into(lines.text(text, line), lines.starts[line], &mut spans);
-            occs.extend(spans.iter().map(|&(start, end)| Occ { line, start, end }));
-        }
+    let mut occs = Vec::new();
+    let by_line = |line: usize, occs: &mut Vec<Occ>| {
+        let start = lines.starts[line];
+        term.for_each(lines.text(text, line), &mut |s, e| {
+            occs.push(Occ {
+                line,
+                start: start + s,
+                end: start + e,
+            });
+            true
+        });
+    };
+    let every_line = |occs: &mut Vec<Occ>| {
+        occs.clear();
+        (0..lines.len()).for_each(|line| by_line(line, occs));
+    };
+    if matches!(term, TermMatcher::ByLine(_)) {
+        every_line(&mut occs);
         return occs;
     }
-    if earlier {
-        crate::re::note_limit();
-    }
+    let earlier = crate::re::take_limit_hit();
     let mut rescan = BTreeSet::new();
-    for (s, e) in raw {
-        let line = lines.line_of(s);
+    let mut line = 0;
+    term.for_each(text, &mut |s, e| {
+        // Hits come in rising order, so the line is this one or one of the next.
+        if lines.starts.get(line + 1).is_some_and(|next| *next <= s) {
+            line = lines.line_of(s);
+        }
         if e > lines.ends[line] {
             rescan.insert(line);
         } else {
@@ -534,15 +568,20 @@ fn collect_occurrences(term: &TermMatcher, text: &str, lines: &Lines) -> Vec<Occ
                 end: e,
             });
         }
+        true
+    });
+    if crate::re::take_limit_hit() {
+        // Too many steps over the whole text: go line by line, so that only the lines that are
+        // really too much for the expression are missed (and reported).
+        every_line(&mut occs);
+        return occs;
+    }
+    if earlier {
+        crate::re::note_limit();
     }
     if !rescan.is_empty() {
         occs.retain(|o| !rescan.contains(&o.line));
-        let mut spans = Vec::new();
-        for &line in &rescan {
-            spans.clear();
-            term.find_into(lines.text(text, line), lines.starts[line], &mut spans);
-            occs.extend(spans.iter().map(|&(start, end)| Occ { line, start, end }));
-        }
+        rescan.iter().for_each(|line| by_line(*line, &mut occs));
         occs.sort_by_key(|o| (o.start, o.end));
     }
     occs
@@ -671,92 +710,271 @@ impl Eval<'_> {
     }
 }
 
+/// Texts are searched in blocks of about this size where possible, so that the memory for hits
+/// stays small even when nearly everything is one.
+///
+/// Tests use tiny blocks, so that they also try what happens between two.
+const BLOCK: usize = if cfg!(test) { 16 } else { 4 * 1024 * 1024 };
+
+/// With more terms than this, only the lines with any of them are searched for each.
+const MANY_TERMS: usize = 8;
+
+/// The end of the block that starts at `start`: behind a line, and in a binary file (whose
+/// lines can be very long) also behind zeros.
+fn block_end(text: &str, start: usize, cfg: &LineConfig) -> usize {
+    let bytes = text.as_bytes();
+    let mut i = start.saturating_add(BLOCK);
+    while i < bytes.len() {
+        let ends = match bytes[i] {
+            b'\n' => true,
+            b'\r' => cfg.cr_line_ends && bytes.get(i + 1) != Some(&b'\n'),
+            0 => cfg.binary && bytes[i - 1] == 0,
+            _ => false,
+        };
+        i += 1;
+        if ends {
+            return i;
+        }
+    }
+    bytes.len()
+}
+
+/// How the lines that count are chosen.
+#[derive(Clone, Copy, PartialEq)]
+enum Choose {
+    /// Those for which the expression is true.
+    True,
+    /// The whole text matched: those with a hit of a non-negated term.
+    Hits,
+}
+
 impl BoolMatcher {
     fn find(&self, text: &str, cfg: &LineConfig) -> Option<TextMatch> {
-        if let Some(pre) = &self.prefilter
-            && !pre.is_match(text)
-        {
+        if !self.prefilter.is_empty() && !self.prefilter.iter().any(|p| p.is_match(text)) {
             return None;
         }
-        let lines = Lines::split(text, cfg.cr_line_ends);
-        let occs: Vec<Vec<Occ>> = self
-            .terms
-            .iter()
-            .map(|t| collect_occurrences(t, text, &lines))
-            .collect();
-        let max_span = occs
-            .iter()
-            .map(|v| v.iter().map(|o| o.end - o.start).max().unwrap_or(0))
-            .collect();
-        let eval = Eval {
-            text,
-            occs,
-            max_span,
-            first_line_number: cfg.first_line_number,
-            near_default: self.near_distance,
+        let choose = if !self.whole_text {
+            Choose::True
+        } else if needs_places(&self.expr.root) {
+            return self.find_whole(text, cfg);
+        } else {
+            let mut known = vec![None; self.terms.len()];
+            if !self.is_true(&self.expr.root, text, cfg, &mut known) {
+                return None;
+            }
+            Choose::Hits
         };
+        let mut result = TextMatch::default();
+        let mut found = false;
+        let mut number = cfg.first_line_number;
+        let mut start = 0;
+        loop {
+            let end = block_end(text, start, cfg);
+            let lines = Lines::split(&text[start..end], cfg.cr_line_ends);
+            found |= self.find_block(text, start, &lines, number, choose, cfg, &mut result);
+            number += lines.len() as u64;
+            start = end;
+            if start >= text.len() {
+                break;
+            }
+        }
+        (found || choose == Choose::Hits).then_some(result)
+    }
 
-        let positive_lines = |eval: &Eval| -> BTreeSet<usize> {
+    /// Whether the expression is true for a whole text, when only the terms count and not where
+    /// they are.
+    fn is_true(
+        &self,
+        node: &Node,
+        text: &str,
+        cfg: &LineConfig,
+        known: &mut [Option<bool>],
+    ) -> bool {
+        match node {
+            Node::Term(i) => *known[*i].get_or_insert_with(|| self.occurs(*i, text, cfg)),
+            Node::And(a, b) => {
+                self.is_true(a, text, cfg, known) && self.is_true(b, text, cfg, known)
+            }
+            Node::Or(a, b) => {
+                self.is_true(a, text, cfg, known) || self.is_true(b, text, cfg, known)
+            }
+            Node::Not(a) => !self.is_true(a, text, cfg, known),
+            Node::Near { .. } | Node::Lines { .. } => false,
+        }
+    }
+
+    /// Whether a term is in any line of a text.
+    fn occurs(&self, term: usize, text: &str, cfg: &LineConfig) -> bool {
+        let mut start = 0;
+        while start < text.len() {
+            let end = block_end(text, start, cfg);
+            let block = &text[start..end];
+            let lines = Lines::split(block, cfg.cr_line_ends);
+            if !collect_occurrences(&self.terms[term], block, &lines).is_empty() {
+                return true;
+            }
+            start = end;
+        }
+        false
+    }
+
+    /// Adds the lines that count in the block of `text` that starts at `start`. Its first line
+    /// has the number `number`. Returns whether there was any.
+    #[allow(clippy::too_many_arguments)]
+    fn find_block(
+        &self,
+        text: &str,
+        start: usize,
+        lines: &Lines,
+        number: u64,
+        choose: Choose,
+        cfg: &LineConfig,
+        result: &mut TextMatch,
+    ) -> bool {
+        let block = &text[start..start + lines.size];
+        let eval = self.evaluate(block, lines, number);
+        let candidates: BTreeSet<usize> = if self.without_terms && choose == Choose::True {
+            (0..lines.len()).collect()
+        } else {
+            let all = choose == Choose::True;
             eval.occs
                 .iter()
                 .enumerate()
-                .filter(|(i, _)| self.positive[*i])
+                .filter(|(i, _)| all || self.positive[*i])
                 .flat_map(|(_, v)| v.iter().map(|o| o.line))
                 .collect()
         };
-
-        let matching: Vec<usize> = if self.whole_text {
-            if !eval.eval_text(&self.expr.root, &mut Vec::new()) {
-                return None;
+        let mut found = false;
+        for line in candidates {
+            if choose == Choose::Hits || eval.eval_line(&self.expr.root, line) {
+                found = true;
+                self.add_line(text, start, lines, number, line, &eval, cfg, result);
             }
-            positive_lines(&eval).into_iter().collect()
-        } else {
-            let candidates: Vec<usize> = if self.without_terms {
-                (0..lines.len()).collect()
-            } else {
-                eval.occs
-                    .iter()
-                    .flat_map(|v| v.iter().map(|o| o.line))
-                    .collect::<BTreeSet<_>>()
-                    .into_iter()
-                    .collect()
-            };
-            let m: Vec<usize> = candidates
-                .into_iter()
-                .filter(|&l| eval.eval_line(&self.expr.root, l))
-                .collect();
-            if m.is_empty() {
-                return None;
-            }
-            m
-        };
-
-        let mut result = TextMatch::default();
-        if !cfg.binary {
-            result.matched_lines = matching.len() as u64;
         }
-        for (n, &line) in matching.iter().enumerate() {
-            let start = lines.starts[line];
-            let mut spans: Vec<(usize, usize)> = eval
-                .occs
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| self.positive[*i])
-                .flat_map(|(_, v)| line_range(v, line).iter())
-                .map(|o| (o.start - start, o.end - start))
-                .collect();
-            spans.sort_unstable();
-            let spans = merge_spans(spans);
-            result.hit_count += spans.len() as u64;
-            if cfg.binary {
-                add_passages(&mut result, text, (start, lines.ends[line]), &spans, cfg);
-            } else if n < cfg.max_lines {
-                result
-                    .lines
-                    .push(build_line(text, &lines, line, line, spans, cfg));
-            }
+        found
+    }
+
+    /// Searches a text whose hits all have to be known at once.
+    fn find_whole(&self, text: &str, cfg: &LineConfig) -> Option<TextMatch> {
+        let lines = Lines::split(text, cfg.cr_line_ends);
+        let eval = self.evaluate(text, &lines, cfg.first_line_number);
+        if !eval.eval_text(&self.expr.root, &mut Vec::new()) {
+            return None;
+        }
+        let with_hits: BTreeSet<usize> = eval
+            .occs
+            .iter()
+            .zip(&self.positive)
+            .filter(|(_, positive)| **positive)
+            .flat_map(|(v, _)| v.iter().map(|o| o.line))
+            .collect();
+        let mut result = TextMatch::default();
+        for line in with_hits {
+            let number = cfg.first_line_number;
+            self.add_line(text, 0, &lines, number, line, &eval, cfg, &mut result);
         }
         Some(result)
+    }
+
+    /// Finds the hits of all terms.
+    fn evaluate<'t>(&self, text: &'t str, lines: &Lines, number: u64) -> Eval<'t> {
+        let occs: Vec<Vec<Occ>> = if self.exact_prefilter && self.terms.len() > MANY_TERMS {
+            let mut with_any = BTreeSet::new();
+            for any in &self.prefilter {
+                let mut last = usize::MAX;
+                any.for_each(text, &mut |s, _| {
+                    let line = lines.line_of(s);
+                    if line != last {
+                        with_any.insert(line);
+                        last = line;
+                    }
+                    true
+                });
+            }
+            let in_lines = |term: &TermMatcher| {
+                let mut occs = Vec::new();
+                for &line in &with_any {
+                    let start = lines.starts[line];
+                    term.for_each(lines.text(text, line), &mut |s, e| {
+                        occs.push(Occ {
+                            line,
+                            start: start + s,
+                            end: start + e,
+                        });
+                        true
+                    });
+                }
+                occs
+            };
+            self.terms.iter().map(in_lines).collect()
+        } else {
+            self.terms
+                .iter()
+                .map(|t| collect_occurrences(t, text, lines))
+                .collect()
+        };
+        Eval {
+            text,
+            max_span: occs
+                .iter()
+                .map(|v| v.iter().map(|o| o.end - o.start).max().unwrap_or(0))
+                .collect(),
+            occs,
+            first_line_number: number,
+            near_default: self.near_distance,
+        }
+    }
+
+    /// Adds a line that counts, with its hits, to the result.
+    #[allow(clippy::too_many_arguments)]
+    fn add_line(
+        &self,
+        text: &str,
+        start: usize,
+        lines: &Lines,
+        number: u64,
+        line: usize,
+        eval: &Eval<'_>,
+        cfg: &LineConfig,
+        result: &mut TextMatch,
+    ) {
+        let first = lines.starts[line];
+        let mut spans: Vec<(usize, usize)> = eval
+            .occs
+            .iter()
+            .zip(&self.positive)
+            .filter(|(_, positive)| **positive)
+            .flat_map(|(v, _)| line_range(v, line).iter())
+            .map(|o| (o.start - first, o.end - first))
+            .collect();
+        spans.sort_unstable();
+        let spans = merge_spans(spans);
+        result.hit_count += spans.len() as u64;
+        if cfg.binary {
+            let place = (start + first, start + lines.ends[line]);
+            add_passages(result, text, place, &spans, cfg);
+            return;
+        }
+        result.matched_lines += 1;
+        if result.lines.len() < cfg.max_lines {
+            let cfg = LineConfig {
+                first_line_number: number,
+                ..*cfg
+            };
+            result
+                .lines
+                .push(build_line(text, start, lines, (line, line), spans, &cfg));
+        }
+    }
+}
+
+/// Whether it matters where the terms of an expression are.
+fn needs_places(node: &Node) -> bool {
+    match node {
+        Node::Term(_) => false,
+        Node::And(a, b) | Node::Or(a, b) => needs_places(a) || needs_places(b),
+        Node::Not(a) => needs_places(a),
+        Node::Near { .. } | Node::Lines { .. } => true,
     }
 }
 
@@ -780,46 +998,87 @@ fn add_passages(
     cfg: &LineConfig,
 ) {
     let body = &text[start..end];
-    for ((from, to), places) in crate::binary::passages(body, spans, cfg.max_line_chars) {
-        result.matched_lines += 1;
-        if result.lines.len() < cfg.max_lines {
-            result.lines.push(LineHit {
-                // The first match, or the start of a passage without one.
-                number: (start + places.first().map_or(from, |p| p.0)) as u64,
-                text: crate::binary::readable(&body[from..to]),
-                spans: places.iter().map(|(s, e)| (s - from, e - from)).collect(),
-                before: Vec::new(),
-                after: Vec::new(),
-            });
-        }
-    }
+    crate::binary::passages(
+        body,
+        spans,
+        cfg.max_line_chars,
+        &mut |(from, to), places| {
+            result.matched_lines += 1;
+            if result.lines.len() < cfg.max_lines {
+                result.lines.push(LineHit {
+                    // The first match, or the start of a passage without one.
+                    number: (start + places.first().map_or(from, |p| p.0)) as u64,
+                    text: crate::binary::readable(&body[from..to]),
+                    spans: places
+                        .iter()
+                        .map(|(s, e)| (s - from, e.min(&to) - from))
+                        .collect(),
+                    before: Vec::new(),
+                    after: Vec::new(),
+                });
+            }
+        },
+    );
 }
 
+/// The line breaks before (`back`) or behind the place `at`, up to `count` of them.
+fn neighbours(text: &str, at: usize, count: usize, back: bool, cr: bool) -> Vec<String> {
+    let bytes = text.as_bytes();
+    let is_end =
+        |i: usize| bytes[i] == b'\n' || cr && bytes[i] == b'\r' && bytes.get(i + 1) != Some(&b'\n');
+    if count == 0 {
+        return Vec::new();
+    }
+    let (mut from, mut to) = (at, at);
+    if back {
+        // `at` is behind a line break.
+        let mut left = count;
+        from = from.saturating_sub(1);
+        while from > 0 && {
+            left -= usize::from(is_end(from - 1));
+            left > 0
+        } {
+            from -= 1;
+        }
+    } else {
+        let mut left = count;
+        while to < bytes.len() && left > 0 {
+            left -= usize::from(is_end(to));
+            to += 1;
+        }
+    }
+    if from == to {
+        return Vec::new();
+    }
+    let lines = Lines::split(&text[from..to], cr);
+    (0..lines.len())
+        .map(|l| lines.text(&text[from..to], l).to_string())
+        .collect()
+}
+
+/// The lines `first` to `last` of the block of `text` that starts at `start`, for the result.
 fn build_line(
     text: &str,
+    start: usize,
     lines: &Lines,
-    first: usize,
-    last: usize,
+    (first, last): (usize, usize),
     spans: Vec<(usize, usize)>,
     cfg: &LineConfig,
 ) -> LineHit {
-    let body = &text[lines.starts[first]..lines.ends[last]];
+    let from = start + lines.starts[first];
+    let body = &text[from..start + lines.ends[last]];
     let (line_text, spans) = match cfg.max_line_chars {
         Some(max) if body.len() > max && max > 0 => truncate_around(body, spans, max),
         _ => (body.to_string(), spans),
     };
-    let before = (first.saturating_sub(cfg.context)..first)
-        .map(|l| lines.text(text, l).to_string())
-        .collect();
-    let after = (last + 1..(last + 1 + cfg.context).min(lines.len()))
-        .map(|l| lines.text(text, l).to_string())
-        .collect();
+    // The next line can be in the next block.
+    let next = start + lines.starts.get(last + 1).copied().unwrap_or(lines.size);
     LineHit {
         number: cfg.first_line_number + first as u64,
         text: line_text,
         spans,
-        before,
-        after,
+        before: neighbours(text, from, cfg.context, true, cfg.cr_line_ends),
+        after: neighbours(text, next, cfg.context, false, cfg.cr_line_ends),
     }
 }
 
@@ -858,56 +1117,54 @@ fn truncate_around(
 }
 
 fn find_multiline(re: &Re, max_lines: usize, text: &str, cfg: &LineConfig) -> Option<TextMatch> {
-    let mut raw = Vec::new();
-    re.find_into(text, 0, &mut raw);
-    if raw.is_empty() {
-        return None;
-    }
-    let lines = Lines::split(text, cfg.cr_line_ends);
-    let mut result = TextMatch::default();
-    // (first line, last line, match spans) for matches that start on the same line.
+    // Matches that start on the same line: the first and last line, and their places.
     type Group = (usize, usize, Vec<(usize, usize)>);
-    let mut groups: Vec<Group> = Vec::new();
-    for (s, e) in raw {
+    let mut lines: Option<Lines> = None;
+    let mut result = TextMatch::default();
+    let add = |(first, last, spans): Group, lines: &Lines, result: &mut TextMatch| {
+        let (base, end) = (lines.starts[first], lines.ends[last]);
+        // A match can start or end with the line break, which is not part of the line.
+        let spans: Vec<_> = spans
+            .into_iter()
+            .map(|(s, e)| (s.min(end) - base, e.min(end).max(s.min(end)) - base))
+            .collect();
+        if cfg.binary {
+            add_passages(result, text, (base, end), &spans, cfg);
+            return;
+        }
+        result.matched_lines += 1;
+        if result.lines.len() < cfg.max_lines {
+            result
+                .lines
+                .push(build_line(text, 0, lines, (first, last), spans, cfg));
+        }
+    };
+    let mut open: Option<Group> = None;
+    re.for_each(text, &mut |s, e| {
+        let lines = lines.get_or_insert_with(|| Lines::split(text, cfg.cr_line_ends));
         let first = lines.line_of(s);
         let last = lines.line_of(e.saturating_sub(1).max(s));
         if last - first + 1 > max_lines {
-            continue;
+            return true;
         }
         result.hit_count += 1;
-        match groups.last_mut() {
+        match &mut open {
             Some(g) if g.0 == first => {
                 g.1 = g.1.max(last);
                 g.2.push((s, e));
             }
-            _ => groups.push((first, last, vec![(s, e)])),
+            _ => {
+                if let Some(done) = open.replace((first, last, vec![(s, e)])) {
+                    add(done, lines, &mut result);
+                }
+            }
         }
+        true
+    });
+    if let (Some(done), Some(lines)) = (open, &lines) {
+        add(done, lines, &mut result);
     }
-    if groups.is_empty() {
-        return None;
-    }
-    if !cfg.binary {
-        result.matched_lines = groups.len() as u64;
-    }
-    for (n, (first, last, spans)) in groups.into_iter().enumerate() {
-        if n >= cfg.max_lines && !cfg.binary {
-            break;
-        }
-        let base = lines.starts[first];
-        let end = lines.ends[last];
-        let spans = spans
-            .into_iter()
-            .map(|(s, e)| (s - base, e.min(end).max(s) - base))
-            .collect::<Vec<_>>();
-        if cfg.binary {
-            add_passages(&mut result, text, (base, end), &spans, cfg);
-            continue;
-        }
-        result
-            .lines
-            .push(build_line(text, &lines, first, last, spans, cfg));
-    }
-    Some(result)
+    (result.hit_count > 0).then_some(result)
 }
 
 #[cfg(test)]
@@ -1144,6 +1401,111 @@ mod tests {
         let (s, e) = line.spans[0];
         assert_eq!(&line.text[s..e], "needle");
         assert!(line.text.starts_with('…') && line.text.ends_with('…'));
+    }
+
+    #[test]
+    fn matches_of_line_breaks_stay_within_the_line() {
+        for text in ["ab\r\ncd\r\n", "ab\ncd\n", "\r\n\r\n", "ab\n"] {
+            for pattern in [r"\s", r"\n", r"(?s).{0,2}\s", r"\s+c?", r"\r?\n"] {
+                let m = matcher(pattern, ExprType::MultiLineRegex, opts());
+                for binary in [false, true] {
+                    let cfg = LineConfig {
+                        binary,
+                        ..LineConfig::default()
+                    };
+                    let r = m.find(text, &cfg).unwrap();
+                    for l in &r.lines {
+                        for &(s, e) in &l.spans {
+                            assert!(l.text.get(s..e).is_some(), "{pattern} in {text:?}: {l:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn anchors_are_those_of_lines() {
+        let text = "a\nfoo bar\nb foo\r\nfoo\r\n\nfoo";
+        for syntax in [RegexSyntax::Perl, RegexSyntax::Classic] {
+            let o = TextMatchOptions {
+                regex_syntax: syntax,
+                ..opts()
+            };
+            for (pattern, wanted) in [
+                ("^foo", vec![2, 4, 6]),
+                ("foo$", vec![3, 4, 6]),
+                ("^foo$", vec![4, 6]),
+                (r"\Afoo\z", vec![4, 6]),
+                (r"^(a|b)\b", vec![1, 3]),
+                (r"[^o]$", vec![1, 2]),
+                (r"[$^x]", vec![]),
+            ] {
+                let m = matcher(pattern, ExprType::Regex, o);
+                assert_eq!(line_numbers(&m, text), wanted, "{pattern} {syntax:?}");
+                let whole = TextMatchOptions {
+                    whole_text: true,
+                    ..o
+                };
+                let m = matcher(pattern, ExprType::Regex, whole);
+                assert_eq!(line_numbers(&m, text), wanted, "{pattern} {syntax:?}");
+            }
+            let m = matcher(r#"REGEX "^foo" AND bar"#, ExprType::Boolean, o);
+            assert_eq!(line_numbers(&m, text), vec![2]);
+            // In expressions over several lines, `$` is in front of CR LF as well.
+            let m = matcher(r"foo$\r?\nfoo$", ExprType::MultiLineRegex, o);
+            assert_eq!(line_numbers(&m, text), vec![3], "{syntax:?}");
+        }
+        assert!(!crate::re::has_anchors(r"\$5 [^a$] \^ []^]"));
+        assert!(crate::re::has_anchors(r"a|[]]$"));
+    }
+
+    #[test]
+    fn blocks_change_nothing() {
+        // Lines of different lengths; each line is looked at on its own for comparison.
+        let mut text = String::new();
+        for i in 0..300usize {
+            text.push_str(&"xy ".repeat(i * 7 % 11));
+            if i % 3 == 0 {
+                text.push_str("one");
+            }
+            if i % 5 == 0 {
+                text.push_str(" two");
+            }
+            text.push_str(["\n", "\r\n", "\n\n"][i % 3]);
+        }
+        let lines: Vec<&str> = text.lines().collect();
+        for (expression, wanted) in [
+            ("one", (|l| l.contains("one")) as fn(&str) -> bool),
+            ("one AND two", |l| l.contains("one") && l.contains("two")),
+            ("one NOT two", |l| l.contains("one") && !l.contains("two")),
+            ("NOT one", |l| !l.contains("one")),
+            (
+                "one OR two OR a1 OR a2 OR a3 OR a4 OR a5 OR a6 OR a7",
+                |l| l.contains("one") || l.contains("two"),
+            ),
+        ] {
+            let cfg = LineConfig {
+                context: 2,
+                max_lines: 50,
+                ..LineConfig::default()
+            };
+            let m = matcher(expression, ExprType::Boolean, opts());
+            let r = m.find(&text, &cfg).unwrap();
+            let all: Vec<usize> = (0..lines.len()).filter(|i| wanted(lines[*i])).collect();
+            assert_eq!(r.matched_lines as usize, all.len(), "{expression}");
+            assert_eq!(r.lines.len(), all.len().min(50));
+            for (hit, i) in r.lines.iter().zip(all) {
+                assert_eq!((hit.number as usize, hit.text.as_str()), (i + 1, lines[i]));
+                assert_eq!(
+                    hit.before,
+                    lines[i.saturating_sub(2)..i],
+                    "{expression} {i}"
+                );
+                let after = &lines[(i + 1).min(lines.len())..(i + 3).min(lines.len())];
+                assert_eq!(hit.after, after, "{expression} {i}");
+            }
+        }
     }
 
     #[test]
