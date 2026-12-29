@@ -1756,19 +1756,24 @@ impl eframe::App for WedjatApp {
                 .show(ui, |ui| ui_criteria::options_drawer(self, ui));
         }
         let show_detail = !self.tabs[self.active].selection.is_empty();
+        // Each place keeps its own size (a width beside, a height below), and the results keep
+        // some room.
+        let room = ui.available_rect_before_wrap().size();
         match self.pane {
             PanePlacement::Right if show_detail => {
-                egui::Panel::right("detail")
+                egui::Panel::right("detail-beside")
                     .resizable(true)
                     .default_size(440.0)
                     .min_size(260.0)
+                    .max_size((room.x - 300.0).max(260.0))
                     .show(ui, |ui| ui_detail::show(self, ui));
             }
             PanePlacement::Below if show_detail => {
-                egui::Panel::bottom("detail")
+                egui::Panel::bottom("detail-below")
                     .resizable(true)
                     .default_size(300.0)
                     .min_size(140.0)
+                    .max_size((room.y - 160.0).max(140.0))
                     .show(ui, |ui| ui_detail::show(self, ui));
             }
             _ => {}

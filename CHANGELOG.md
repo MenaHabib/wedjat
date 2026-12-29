@@ -1,5 +1,9 @@
 # Changes
 
+## 1.0.1
+
+- **Details pane:** moving it beside or below the results no longer hides the results.
+
 ## 1.0.0
 
 The first stable version of Wedjat, for Windows and Linux. It finds files by name and by what is inside them: documents,
