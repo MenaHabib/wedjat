@@ -6955,7 +6955,7 @@ dependencies = [
 
 [[package]]
 name = "wedjat"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "arboard",
  "dirs",
@@ -6995,7 +6995,7 @@ dependencies = [
 
 [[package]]
 name = "wedjat-cache"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "lz4_flex",
  "sha2",
@@ -7004,7 +7004,7 @@ dependencies = [
 
 [[package]]
 name = "wedjat-cli"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "assert_cmd",
  "embed-resource",
@@ -7019,7 +7019,7 @@ dependencies = [
 
 [[package]]
 name = "wedjat-container"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "bzip2",
  "cfb",
@@ -7037,7 +7037,7 @@ dependencies = [
 
 [[package]]
 name = "wedjat-core"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "crossbeam-channel",
  "dirs",
@@ -7062,7 +7062,7 @@ dependencies = [
 
 [[package]]
 name = "wedjat-expr"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "jiff",
  "regex",
@@ -7070,7 +7070,7 @@ dependencies = [
 
 [[package]]
 name = "wedjat-extract"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "calamine",
  "cfb",
@@ -7087,7 +7087,7 @@ dependencies = [
 
 [[package]]
 name = "wedjat-ffi"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "serde_json",
  "wedjat-cli",
@@ -7097,7 +7097,7 @@ dependencies = [
 
 [[package]]
 name = "wedjat-idx"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "embed-resource",
  "wedjat-core",
@@ -7108,7 +7108,7 @@ dependencies = [
 
 [[package]]
 name = "wedjat-index"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "jiff",
  "memchr",
@@ -7126,7 +7126,7 @@ dependencies = [
 
 [[package]]
 name = "wedjat-match"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "encoding_rs",
  "fancy-regex",
@@ -7141,14 +7141,14 @@ dependencies = [
 
 [[package]]
 name = "wedjat-mtp"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "windows 0.62.2",
 ]
 
 [[package]]
 name = "wedjat-ocr"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "image",
  "rustix 1.1.6",
@@ -7158,7 +7158,7 @@ dependencies = [
 
 [[package]]
 name = "wedjat-pdf"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "hayro",
  "unicode-normalization",
@@ -7166,7 +7166,7 @@ dependencies = [
 
 [[package]]
 name = "wedjat-reader"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "embed-resource",
  "wedjat-extract",
@@ -7174,7 +7174,7 @@ dependencies = [
 
 [[package]]
 name = "wedjat-report"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "jiff",
  "tempfile",
@@ -7186,7 +7186,7 @@ dependencies = [
 
 [[package]]
 name = "wedjat-script"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "memchr",
  "mlua",
@@ -7194,7 +7194,7 @@ dependencies = [
 
 [[package]]
 name = "wedjat-update"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "ed25519-dalek",
  "rustls",
@@ -7208,7 +7208,7 @@ dependencies = [
 
 [[package]]
 name = "wedjat-walk"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "dirs",
  "ignore",
