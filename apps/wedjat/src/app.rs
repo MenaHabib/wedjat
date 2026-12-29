@@ -330,7 +330,7 @@ impl WedjatApp {
         if let Some(path) = open {
             app.open_file(&path);
         }
-        if startup.update_failed {
+        if startup.update_failed || crate::updates::take_failure_word() {
             app.updates.say(
                 "⚠ The new version was not installed. Close all windows of Wedjat and its console \
                  tools, then try again.",
@@ -382,8 +382,14 @@ impl WedjatApp {
         let tabs: Vec<TabState> = self.tabs.iter().map(Self::tab_state).collect();
         let kept = crate::updates::tabs_file();
         saved::write(&kept, &WorkspaceFile::new(tabs, self.active))?;
+        // The copy stays where it is: for everyone, or for this user.
+        let place = if crate::updates::for_everyone() {
+            "/ALLUSERS"
+        } else {
+            "/CURRENTUSER"
+        };
         std::process::Command::new(installer)
-            .args(["/S", "/UPDATE"])
+            .args(["/S", "/UPDATE", place])
             .spawn()
             .map_err(|e| {
                 let _ = std::fs::remove_file(&kept);

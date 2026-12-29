@@ -2,8 +2,8 @@
 # Copyright (C) 2026 Mena Nabil Habib
 #
 # Tries an installer on a real Windows computer: installs a released version, uses it, updates it
-# with a newer installer while it runs, and uninstalls it. For test machines only: it changes the
-# user's installed Wedjat.
+# with a newer installer while it runs, installs the newer one again for everyone, and uninstalls it.
+# For test machines only, with administrator rights: it changes the installed Wedjat.
 #
 #   packaging/windows/try.ps1 -Old old-setup.exe -New new-setup.exe -Version 1.0.0 -Pictures FOLDER
 param(
@@ -95,12 +95,46 @@ Start-Sleep 6
 Picture 'new'
 Check 'still finds text' { (Search --text needle $base).Contains('deep.txt') }
 
+$listed = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\Wedjat'
+$all = Join-Path $env:ProgramFiles 'Wedjat'
+$entry = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\Wedjat.lnk'
+Write-Host '--- installing again: for everyone, in place of the copy for the user'
+Get-Process wedjat -ErrorAction SilentlyContinue | Stop-Process -Force
+Start-Sleep 2
+$run = Start-Process $New '/S' -Wait -PassThru
+Check 'the installer ends well' { $run.ExitCode -eq 0 }
+Check 'is in Program Files' { Test-Path (Join-Path $all 'wedjat.exe') }
+Check 'the copy for the user is gone' {
+  -not (Test-Path (Join-Path $app 'wedjat.exe')) -and -not (Test-Path "HKCU:\$listed")
+}
+Check 'is listed among the programs for everyone' { Test-Path "HKLM:\$listed" }
+$cli = Join-Path $all 'wedjat-cli.exe'
+Check "is version $Version" { (Search --version).Trim() -eq "Wedjat $Version" }
+Check 'is in the Explorer menu for everyone' { Test-Path 'HKLM:\Software\Classes\Directory\shell\Wedjat' }
+Check 'is in the Start menu for everyone' { Test-Path $entry }
+Check 'finds text' { (Search --text needle $base).Contains('deep.txt') }
+
+Write-Host '--- the same version once more'
+$run = Start-Process $New '/S' -Wait -PassThru
+Check 'the installer ends well' { $run.ExitCode -eq 0 }
+Check "is still version $Version, once" {
+  (Search --version).Trim() -eq "Wedjat $Version" -and -not (Test-Path (Join-Path $app 'wedjat.exe'))
+}
+
+Write-Host '--- only for the user, while it is there for everyone'
+$run = Start-Process $New '/S', '/CURRENTUSER' -Wait -PassThru
+Check 'is refused' { $run.ExitCode -eq 6 -and -not (Test-Path (Join-Path $app 'wedjat.exe')) }
+
 Write-Host '--- the end'
 Get-Process wedjat -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep 2
-Start-Process (Join-Path $app 'uninstall.exe') '/S' -Wait
-Check 'leaves no programs behind' { Wait-For 30 { -not (Test-Path (Join-Path $app 'wedjat.exe')) } }
-Check 'leaves no menu entry behind' { -not (Test-Path 'HKCU:\Software\Classes\Directory\shell\Wedjat') }
+Start-Process (Join-Path $all 'uninstall.exe') '/S' -Wait
+Check 'leaves no programs behind' { Wait-For 30 { -not (Test-Path (Join-Path $all 'wedjat.exe')) } }
+Check 'leaves no menu entry behind' {
+  -not (Test-Path 'HKCU:\Software\Classes\Directory\shell\Wedjat') -and
+  -not (Test-Path 'HKLM:\Software\Classes\Directory\shell\Wedjat')
+}
+Check 'is not listed any more' { -not (Test-Path "HKLM:\$listed") -and -not (Test-Path $entry) }
 Remove-Item "\\?\$base", "$base-copy" -Recurse -Force -ErrorAction SilentlyContinue
 if ($failed) { Write-Host "::error::$failed check(s) failed"; exit 1 }
 Write-Host 'everything works'

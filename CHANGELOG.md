@@ -2,6 +2,9 @@
 
 ## 1.0.1
 
+- **Windows installer:** Wedjat is now installed for everyone on the computer, in Program Files, and the installer asks
+  for administrator rights. Without them it installs only for you, as before. A copy that is already installed is
+  removed first, also one installed only for you; settings, searches and indexes stay.
 - **Details pane:** moving it beside or below the results no longer hides the results.
 
 ## 1.0.0

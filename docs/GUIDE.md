@@ -11,7 +11,7 @@ Download the file for your system from the project's Releases page, and check it
 
 | System | File | Notes |
 |---|---|---|
-| Windows 10 and later | `wedjat-VERSION-windows-x64-setup.exe` | Installs for you only; no administrator needed. Windows warns about it, because the program is not signed with a paid certificate: choose "More info", then "Run anyway" |
+| Windows 10 and later | `wedjat-VERSION-windows-x64-setup.exe` | Installs for everyone, in Program Files, and asks for administrator rights. Without them it installs only for you. A copy that is there is removed first; settings stay. Windows warns about the installer, because the program is not signed with a paid certificate: choose "More info", then "Run anyway" |
 | Windows, without installing | `wedjat-VERSION-windows-x64.zip` | Unpack anywhere. For a USB drive, add an empty file named `wedjat-portable` next to the programs |
 | macOS 12 and later | `wedjat-VERSION-macos-arm64.dmg` (Apple chips) or `-x64.dmg` (Intel) | Drag Wedjat to Applications. The first time, macOS refuses to open it: allow it under System Settings → Privacy & Security |
 | Ubuntu, Debian | `wedjat_VERSION_amd64.deb` | `sudo apt install ./wedjat_VERSION_amd64.deb` |

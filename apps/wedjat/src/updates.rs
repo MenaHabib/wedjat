@@ -71,27 +71,71 @@ fn due(last: u64, now: u64) -> bool {
     last > now || now - last >= EVERY
 }
 
-/// Whether this copy was put here by the installer, which can then renew it.
+/// The folder of this program.
 #[cfg(windows)]
-fn has_installer() -> bool {
-    use winreg::RegKey;
-    use winreg::enums::HKEY_CURRENT_USER;
-    let Some(folder) = std::env::current_exe()
+fn own_folder() -> Option<std::path::PathBuf> {
+    std::env::current_exe()
         .ok()
         .and_then(|e| e.parent().map(std::path::Path::to_path_buf))
-    else {
+}
+
+/// Whether the installer put this copy here, for the user (`HKEY_CURRENT_USER`) or for everyone
+/// (`HKEY_LOCAL_MACHINE`).
+#[cfg(windows)]
+fn installed_in(root: winreg::HKEY) -> bool {
+    let Some(folder) = own_folder() else {
         return false;
     };
-    let installed: Option<String> = RegKey::predef(HKEY_CURRENT_USER)
+    let recorded: Option<String> = winreg::RegKey::predef(root)
         .open_subkey("Software\\Wedjat")
         .and_then(|k| k.get_value("Folder"))
         .ok();
     let same = |a: &std::path::Path, b: &std::path::Path| matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b);
-    folder.join("uninstall.exe").exists() && installed.is_some_and(|i| same(i.as_ref(), &folder))
+    folder.join("uninstall.exe").exists() && recorded.is_some_and(|r| same(r.as_ref(), &folder))
+}
+
+/// Whether this copy was put here by the installer, which can then renew it.
+#[cfg(windows)]
+fn has_installer() -> bool {
+    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+    installed_in(HKEY_CURRENT_USER) || installed_in(HKEY_LOCAL_MACHINE)
 }
 
 #[cfg(not(windows))]
 fn has_installer() -> bool {
+    false
+}
+
+/// Whether this copy is installed for everyone on the computer.
+#[cfg(windows)]
+pub fn for_everyone() -> bool {
+    installed_in(winreg::enums::HKEY_LOCAL_MACHINE)
+}
+
+#[cfg(not(windows))]
+pub fn for_everyone() -> bool {
+    false
+}
+
+/// Whether the installer left word that an update was not made. It does so when it cannot tell
+/// Wedjat by an argument; the word is taken away.
+#[cfg(windows)]
+pub fn take_failure_word() -> bool {
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE};
+    let Ok(key) = winreg::RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey_with_flags("Software\\Wedjat", KEY_READ | KEY_SET_VALUE)
+    else {
+        return false;
+    };
+    let there = key.get_value::<u32, _>("UpdateFailed").is_ok();
+    if there {
+        let _ = key.delete_value("UpdateFailed");
+    }
+    there
+}
+
+#[cfg(not(windows))]
+pub fn take_failure_word() -> bool {
     false
 }
 

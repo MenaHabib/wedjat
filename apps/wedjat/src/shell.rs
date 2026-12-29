@@ -10,7 +10,8 @@
 //! folders, and opening Wedjat's saved searches, tabs and workspaces by double-clicking them.
 //! Everything is installed for the current user only (no administrator rights needed).
 //!
-//! * Windows: registry keys under `HKEY_CURRENT_USER\Software\Classes`.
+//! * Windows: registry keys under `HKEY_CURRENT_USER\Software\Classes`, or under
+//!   `HKEY_LOCAL_MACHINE\Software\Classes` for a copy installed for everyone.
 //! * Linux: a desktop entry, file types, and menu entries for Files (GNOME), Dolphin (KDE)
 //!   and Nemo (Cinnamon), in the user's data folder.
 //! * macOS: comes with the application bundle (Finder reads it from there).
@@ -35,7 +36,7 @@ mod imp {
     use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
     use windows::core::{HSTRING, Interface};
     use winreg::RegKey;
-    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_ALL_ACCESS};
 
     const KINDS: [(&str, &str, &str); 3] = [
         ("wedjat-search", "Wedjat.Search", "Wedjat saved search"),
@@ -50,9 +51,29 @@ mod imp {
             .map_err(|e| e.to_string())
     }
 
+    /// The classes for everyone, when this program may change them.
+    fn everyones_classes() -> Option<RegKey> {
+        RegKey::predef(HKEY_LOCAL_MACHINE)
+            .open_subkey_with_flags("Software\\Classes", KEY_ALL_ACCESS)
+            .ok()
+    }
+
+    /// Where the menu entries and file types go: for everyone, when Wedjat is installed for
+    /// everyone and this program may write there; otherwise for the user.
+    fn menu_classes() -> Result<RegKey, String> {
+        match everyones_classes() {
+            Some(c) if crate::updates::for_everyone() => Ok(c),
+            _ => classes(),
+        }
+    }
+
+    fn has_menu(c: &RegKey) -> bool {
+        c.open_subkey("Directory\\shell\\Wedjat").is_ok()
+    }
+
     pub fn install() -> Result<String, String> {
         let exe = exe()?.display().to_string();
-        let c = classes()?;
+        let c = menu_classes()?;
         for (key, arg) in [
             ("Directory\\shell\\Wedjat", "\"%1\""),
             ("Directory\\Background\\shell\\Wedjat", "\"%V\""),
@@ -87,24 +108,39 @@ mod imp {
     }
 
     pub fn uninstall() -> Result<String, String> {
-        let c = classes()?;
-        for key in [
-            "Directory\\shell\\Wedjat",
-            "Directory\\Background\\shell\\Wedjat",
-            "Drive\\shell\\Wedjat",
-        ] {
-            let _ = c.delete_subkey_all(key);
+        let user = classes()?;
+        for c in everyones_classes().iter().chain([&user]) {
+            for key in [
+                "Directory\\shell\\Wedjat",
+                "Directory\\Background\\shell\\Wedjat",
+                "Drive\\shell\\Wedjat",
+            ] {
+                let _ = c.delete_subkey_all(key);
+            }
+            for (ext, prog_id, _) in KINDS {
+                let _ = c.delete_subkey_all(format!(".{ext}"));
+                let _ = c.delete_subkey_all(prog_id);
+            }
         }
-        for (ext, prog_id, _) in KINDS {
-            let _ = c.delete_subkey_all(format!(".{ext}"));
-            let _ = c.delete_subkey_all(prog_id);
+        let _ = user.delete_subkey_all(sender_key());
+        if RegKey::predef(HKEY_LOCAL_MACHINE)
+            .open_subkey("Software\\Classes")
+            .is_ok_and(|c| has_menu(&c))
+        {
+            return Err(
+                "Wedjat is in the menu for everyone on this computer, and only an administrator \
+                 can remove it from there."
+                    .into(),
+            );
         }
-        let _ = c.delete_subkey_all(sender_key());
         Ok("Removed Wedjat from the Explorer menus and file types.".into())
     }
 
     pub fn installed() -> bool {
-        classes().is_ok_and(|c| c.open_subkey("Directory\\shell\\Wedjat").is_ok())
+        classes().is_ok_and(|c| has_menu(&c))
+            || RegKey::predef(HKEY_LOCAL_MACHINE)
+                .open_subkey("Software\\Classes")
+                .is_ok_and(|c| has_menu(&c))
     }
 
     /// Ctrl+Alt+F: the key's letter, and the marks for Ctrl and Alt above it.
@@ -117,6 +153,15 @@ mod imp {
             .ok_or("the Start menu folder is unknown")?
             .join("Microsoft\\Windows\\Start Menu\\Programs");
         Ok(programs.join("Wedjat.lnk"))
+    }
+
+    /// The Start menu entry for everyone, made when Wedjat is installed for everyone.
+    fn everyones_entry() -> Option<std::path::PathBuf> {
+        let data = std::env::var_os("ProgramData")?;
+        Some(
+            std::path::PathBuf::from(data)
+                .join("Microsoft\\Windows\\Start Menu\\Programs\\Wedjat.lnk"),
+        )
     }
 
     /// The entry as an object, read from its file if there is one.
@@ -135,25 +180,25 @@ mod imp {
     }
 
     /// Whether Ctrl+Alt+F opens Wedjat from any program.
-    pub fn has_hotkey() -> bool {
+    fn has_keys(file: &std::path::Path) -> bool {
+        // SAFETY: the call only returns a number.
         #[allow(unsafe_code)]
-        start_menu_entry().is_ok_and(|file| {
-            // SAFETY: the call only returns a number.
-            link(&file).and_then(|l| unsafe { l.GetHotkey() }) == Ok(HOTKEY)
-        })
+        let keys = link(file).and_then(|l| unsafe { l.GetHotkey() });
+        file.exists() && keys == Ok(HOTKEY)
     }
 
-    /// Sets or removes the keys, and makes the Start menu entry if there is none.
+    pub fn has_hotkey() -> bool {
+        start_menu_entry().is_ok_and(|f| has_keys(&f))
+            || everyones_entry().is_some_and(|f| has_keys(&f))
+    }
+
+    /// Sets or removes the keys of a Start menu entry.
     #[allow(unsafe_code)]
-    pub fn set_hotkey(on: bool) -> Result<(), String> {
-        let file = start_menu_entry()?;
-        if !on && !file.exists() {
-            return Ok(());
-        }
+    fn save_keys(file: &std::path::Path, on: bool) -> Result<(), String> {
         let exe = exe()?;
         let save = || -> windows::core::Result<()> {
-            let link = link(&file)?;
-            let path = HSTRING::from(file.as_path());
+            let link = link(file)?;
+            let path = HSTRING::from(file);
             // SAFETY: as in `link`; the names outlive the calls.
             unsafe {
                 if on {
@@ -164,6 +209,28 @@ mod imp {
             }
         };
         save().map_err(|e| format!("the shortcut could not be saved: {}", e.message()))
+    }
+
+    /// Sets or removes the keys. They go on the user's own Start menu entry, or on the one for
+    /// everyone when only that is there; when Windows does not let this program change that one,
+    /// the user gets an entry of their own.
+    pub fn set_hotkey(on: bool) -> Result<(), String> {
+        let mine = start_menu_entry()?;
+        let everyones = everyones_entry().filter(|f| f.exists());
+        if !on {
+            for file in [Some(mine), everyones].into_iter().flatten() {
+                if has_keys(&file) {
+                    save_keys(&file, false)?;
+                }
+            }
+            return Ok(());
+        }
+        match everyones {
+            Some(file) if !mine.exists() => {
+                save_keys(&file, true).or_else(|_| save_keys(&mine, true))
+            }
+            _ => save_keys(&mine, true),
+        }
     }
 
     /// The name under which Windows knows the sender of notifications.
