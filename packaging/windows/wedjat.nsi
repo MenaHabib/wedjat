@@ -145,7 +145,8 @@ SectionEnd
 Function .onInit
   SetRegView 64
   StrCpy $Update 0
-  StrCpy $Tries 1
+  ; A program that was just closed, or a file that a virus scanner reads, is free a little later.
+  StrCpy $Tries 20
   ${GetParameters} $Params
   ClearErrors
   ${GetOptions} $Params "/UPDATE" $0
@@ -329,7 +330,10 @@ Function WaitUntilClosed
     ${EndIf}
     IntOp $1 $1 + 1
     ${If} $1 >= $Tries
-      MessageBox MB_ICONSTOP "Please close Wedjat and its console tools, then start the installation again." /SD IDOK
+      ${If} ${Cmd} `MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Please close Wedjat and its console tools, then choose Retry." /SD IDCANCEL IDRETRY`
+        StrCpy $1 0
+        ${Continue}
+      ${EndIf}
       Call StartAfterFailure
       Abort
     ${EndIf}

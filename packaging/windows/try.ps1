@@ -101,8 +101,9 @@ $entry = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\Wedja
 Write-Host '--- installing again: for everyone, in place of the copy for the user'
 Get-Process wedjat -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep 2
+Get-Process wedjat* -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "        still running: $($_.Name) $($_.Id)" }
 $run = Start-Process $New '/S' -Wait -PassThru
-Check 'the installer ends well' { $run.ExitCode -eq 0 }
+Check 'the installer ends well' { if ($run.ExitCode -eq 0) { $true } else { "exit code $($run.ExitCode)" } }
 Check 'is in Program Files' { Test-Path (Join-Path $all 'wedjat.exe') }
 Check 'the copy for the user is gone' {
   -not (Test-Path (Join-Path $app 'wedjat.exe')) -and -not (Test-Path "HKCU:\$listed")
@@ -116,7 +117,7 @@ Check 'finds text' { (Search --text needle $base).Contains('deep.txt') }
 
 Write-Host '--- the same version once more'
 $run = Start-Process $New '/S' -Wait -PassThru
-Check 'the installer ends well' { $run.ExitCode -eq 0 }
+Check 'the installer ends well' { if ($run.ExitCode -eq 0) { $true } else { "exit code $($run.ExitCode)" } }
 Check "is still version $Version, once" {
   (Search --version).Trim() -eq "Wedjat $Version" -and -not (Test-Path (Join-Path $app 'wedjat.exe'))
 }
