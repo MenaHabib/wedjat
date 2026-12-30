@@ -53,8 +53,9 @@ foreach ($i in 1..12) { $deep = Join-Path $deep ('folder-with-a-long-name-' + $i
 Set-Content "$base\hidden.txt" 'a needle, hidden'
 (Get-Item "$base\hidden.txt").Attributes = 'Hidden,Archive'
 
-Write-Host '--- the released version'
-Start-Process $Old '/S' -Wait
+Write-Host '--- the released version, installed only for the user'
+# Versions before 1.0.1 always install only for the user, and take no notice of "/CURRENTUSER".
+Start-Process $Old '/S', '/CURRENTUSER' -Wait
 Check 'installed' { (Search --version) -match '^Wedjat \d' }
 Write-Host ('        ' + (Search --version).Trim())
 Check 'finds text, also UTF-16 and Arabic file names' {
