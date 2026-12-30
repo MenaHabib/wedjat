@@ -98,11 +98,20 @@ Check 'still finds text' { (Search --text needle $base).Contains('deep.txt') }
 $listed = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\Wedjat'
 $all = Join-Path $env:ProgramFiles 'Wedjat'
 $entry = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\Wedjat.lnk'
-Write-Host '--- installing again: for everyone, in place of the copy for the user'
+Write-Host '--- installing again over the copy for the user: it stays where it is'
 Get-Process wedjat -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep 2
 Get-Process wedjat* -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "        still running: $($_.Name) $($_.Id)" }
 $run = Start-Process $New '/S' -Wait -PassThru
+Check 'the installer ends well' { if ($run.ExitCode -eq 0) { $true } else { "exit code $($run.ExitCode)" } }
+Check 'is in the same folder, still only for the user' {
+  (Test-Path (Join-Path $app 'wedjat.exe')) -and (Test-Path "HKCU:\$listed") -and
+  -not (Test-Path (Join-Path $all 'wedjat.exe')) -and -not (Test-Path "HKLM:\$listed")
+}
+Check "is version $Version" { (Search --version).Trim() -eq "Wedjat $Version" }
+
+Write-Host '--- moving it to Program Files, for everyone'
+$run = Start-Process $New '/S', '/ALLUSERS' -Wait -PassThru
 Check 'the installer ends well' { if ($run.ExitCode -eq 0) { $true } else { "exit code $($run.ExitCode)" } }
 Check 'is in Program Files' { Test-Path (Join-Path $all 'wedjat.exe') }
 Check 'the copy for the user is gone' {
@@ -136,6 +145,23 @@ Check 'leaves no menu entry behind' {
   -not (Test-Path 'HKLM:\Software\Classes\Directory\shell\Wedjat')
 }
 Check 'is not listed any more' { -not (Test-Path "HKLM:\$listed") -and -not (Test-Path $entry) }
+
+Write-Host '--- installing after uninstalling: the usual folder'
+$run = Start-Process $New '/S' -Wait -PassThru
+Check 'is in Program Files' { $run.ExitCode -eq 0 -and (Test-Path (Join-Path $all 'wedjat.exe')) }
+Start-Process (Join-Path $all 'uninstall.exe') '/S' -Wait
+Check 'is removed again' { Wait-For 30 { -not (Test-Path (Join-Path $all 'wedjat.exe')) } }
+
+Write-Host '--- a folder of its own: installing again keeps it'
+$own = Join-Path $env:SystemDrive 'WedjatElsewhere'
+$run = Start-Process $New '/S', "/D=$own" -Wait -PassThru
+Check 'is in the folder given' { $run.ExitCode -eq 0 -and (Test-Path (Join-Path $own 'wedjat.exe')) }
+$run = Start-Process $New '/S' -Wait -PassThru
+Check 'is still there, and only there' {
+  $run.ExitCode -eq 0 -and (Test-Path (Join-Path $own 'wedjat.exe')) -and -not (Test-Path (Join-Path $all 'wedjat.exe'))
+}
+Start-Process (Join-Path $own 'uninstall.exe') '/S' -Wait
+Check 'is removed from there' { Wait-For 30 { -not (Test-Path (Join-Path $own 'wedjat.exe')) } }
 Remove-Item "\\?\$base", "$base-copy" -Recurse -Force -ErrorAction SilentlyContinue
 if ($failed) { Write-Host "::error::$failed check(s) failed"; exit 1 }
 Write-Host 'everything works'

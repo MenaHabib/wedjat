@@ -4,7 +4,7 @@
 ; The Windows installer; see build.sh. It installs for everyone on the computer, in Program Files,
 ; and asks Windows for administrator rights for that. Without them, or with "/CURRENTUSER", it
 ; installs only for the current user, in their own folder. A copy that is already installed is
-; removed first; settings, searches and indexes stay. "/S" installs without questions. "/UPDATE" is
+; replaced where it is, for the same people; settings, searches and indexes stay. "/S" installs without questions. "/UPDATE" is
 ; for Wedjat itself: it waits until Wedjat is closed, renews the copy where it is without questions,
 ; and starts Wedjat again.
 
@@ -25,6 +25,8 @@ Var MineVersion
 Var AllDir
 Var AllVersion
 Var Params
+; The folder given with "/D=", if any.
+Var Given
 
 ; Goes on when a program of Wedjat can be replaced, or stops before anything is changed.
 !macro WaitFor PROGRAM
@@ -38,7 +40,8 @@ Var Params
 
 Name "Wedjat"
 OutFile "${OUTPUT}"
-InstallDir "$PROGRAMFILES64\Wedjat"
+; No InstallDir: the folder is chosen in .onInit, and so an empty $INSTDIR there means that no
+; folder was given with "/D=".
 ; Rights are asked for only when they are needed (see .onInit), so that Wedjat can start the
 ; installer for an update like any program.
 RequestExecutionLevel user
@@ -143,6 +146,7 @@ Section /o "Shortcut on the desktop" Desktop
 SectionEnd
 
 Function .onInit
+  StrCpy $Given $INSTDIR
   SetRegView 64
   StrCpy $Update 0
   ; A program that was just closed, or a file that a virus scanner reads, is free a little later.
@@ -157,8 +161,13 @@ Function .onInit
   ${EndIf}
   Call FindCopies
 
-  ; For everyone, unless the copy to update is the user's own or the user asks otherwise.
+  ; A copy that is installed is replaced for the same people (only for this user, or for
+  ; everyone), unless the user asks otherwise. Without one, for everyone.
   StrCpy $AllUsers 1
+  ${If} $MineDir != ""
+  ${AndIf} $AllDir == ""
+    StrCpy $AllUsers 0
+  ${EndIf}
   ${If} $Update == 1
   ${AndIf} $MineDir != ""
     StrCpy $AllUsers 0
@@ -206,6 +215,7 @@ Function .onInit
 
   ${If} $AllUsers == 1
     SetShellVarContext all
+    ; In the folder given, else in that of the copy that is installed, else in Program Files.
     StrCpy $INSTDIR "$PROGRAMFILES64\Wedjat"
     ${If} $AllDir != ""
       StrCpy $INSTDIR $AllDir
@@ -222,6 +232,10 @@ Function .onInit
       StrCpy $INSTDIR $MineDir
     ${EndIf}
   ${EndIf}
+  ${If} $Given != ""
+  ${AndIf} $Update == 0
+    StrCpy $INSTDIR $Given
+  ${EndIf}
 
   ${If} $Update == 1
     ; Parts that were left out stay out.
@@ -235,12 +249,14 @@ Function .onInit
   ${Else}
     ; A copy that is there is removed first (see RemoveCopy).
     StrCpy $0 $MineVersion
+    StrCpy $1 $MineDir
     ${If} $AllUsers == 1
     ${AndIf} $AllDir != ""
       StrCpy $0 $AllVersion
+      StrCpy $1 $AllDir
     ${EndIf}
     ${If} $AllDir$MineDir != ""
-    ${AndIfNot} ${Cmd} `MessageBox MB_OKCANCEL|MB_ICONINFORMATION "Wedjat $0 is installed on this computer. It will be removed, and then Wedjat ${VERSION} installed.$\n$\nSettings, searches and indexes stay." /SD IDOK IDOK`
+    ${AndIfNot} ${Cmd} `MessageBox MB_OKCANCEL|MB_ICONINFORMATION "Wedjat $0 is installed in $1. It will be removed, and then Wedjat ${VERSION} installed.$\n$\nSettings, searches and indexes stay." /SD IDOK IDOK`
       Quit
     ${EndIf}
   ${EndIf}

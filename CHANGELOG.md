@@ -1,5 +1,9 @@
 # Changes
 
+## 1.0.2
+
+- **Windows installer:** improved handling of an existing installation.
+
 ## 1.0.1
 
 - **Windows installer:** Wedjat is now installed for everyone on the computer, in Program Files, and the installer asks
